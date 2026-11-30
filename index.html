@@ -959,6 +959,12 @@ const DataLayer = {
       let mudou = false;
       notas.forEach(n => {
         if (!atuais[n.chave]) { atuais[n.chave] = enxuta(n); mudou = true; c.novas++; }
+        else if (n.pesoB != null && atuais[n.chave].pesoB == null) {
+          // nota já existente, gravada antes da leitura do peso: mantém o registro e só completa o peso bruto
+          atuais[n.chave].pesoB = n.pesoB;
+          if ('fluxo' in n && !('fluxo' in atuais[n.chave])) { atuais[n.chave].fluxo = !!n.fluxo; atuais[n.chave].obsFluxo = n.obsFluxo ?? null; }
+          mudou = true; c.completadas++;
+        }
         else if ('fluxo' in n && (!('fluxo' in atuais[n.chave]) || (n.fluxo && !atuais[n.chave].fluxo))) {
           // nota já existente: mantém o registro original e só completa a leitura das observações
           atuais[n.chave].fluxo = !!n.fluxo; atuais[n.chave].obsFluxo = n.obsFluxo ?? null; mudou = true; c.completadas++;
@@ -3895,7 +3901,7 @@ async function processarNotasFiscais(entrada, progressBoxId = 'progressNFeBox') 
     }
     const qtdFluxoLidas = nfes.filter(n => n.fluxo).length;
     const txtGravacao = gravacaoNfe
-      ? ` Salvas automaticamente: ${gravacaoNfe.novas} nova(s)${gravacaoNfe.completadas ? `, ${gravacaoNfe.completadas} já existente(s) atualizada(s) com as observações` : ''}${gravacaoNfe.jaExistiam ? `, ${gravacaoNfe.jaExistiam} já estavam salvas` : ''}.`
+      ? ` Salvas automaticamente: ${gravacaoNfe.novas} nova(s)${gravacaoNfe.completadas ? `, ${gravacaoNfe.completadas} já existente(s) completada(s) (observações/peso bruto)` : ''}${gravacaoNfe.jaExistiam ? `, ${gravacaoNfe.jaExistiam} já estavam salvas` : ''}.`
       : '';
     const numsLidos = nfes.map(n => parseInt(n.nNF, 10)).filter(n => !isNaN(n)).sort((a, b) => a - b);
     const txtFluxo = ` ${qtdFluxoLidas} com "FLUXO" ou "REPOSIÇÃO" nas observações (reposição).${numsLidos.length ? ` Notas lidas: NF ${numsLidos[0]} a ${numsLidos[numsLidos.length - 1]}.` : ''}`;
