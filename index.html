@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-11-30-historico-transportadora';
+const APP_VERSION = '2026-11-30-arredondamento-tabela';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1860,8 +1860,15 @@ function recalcularComCubagem(resultados, produtosMap) {
     const pesoReal = r.cte.pesoReal || 0;
     const limiteIsencao = Number(pCalc.isencaoCubagemM3) || 0;
     const isentoCubagem = limiteIsencao > 0 && infoCubagem.volumeTotalM3 <= limiteIsencao + 1e-9 && pesoReal > 0;
-    const pesoFinal = isentoCubagem ? pesoReal : Math.max(pesoReal, infoCubagem.pesoCubado);
-    r.pesoCubadoInfo = { ...infoCubagem, pesoFinal, pesoDeclaradoCte: r.cte.pesoBC, isentoCubagem, limiteIsencao: limiteIsencao || null };
+    const pesoNosso = isentoCubagem ? pesoReal : Math.max(pesoReal, infoCubagem.pesoCubado);
+    // tolerância: nossa cubagem vem do volume do cadastro (arredondado); a transportadora mede
+    // com mais precisão. Se o peso declarado no CT-e está a até 1 kg ou 0,5% do nosso, vale o
+    // declarado — senão a diferença de arredondamento vira divergência de centavos em todo CT-e
+    const pesoDecl = Number(r.cte.pesoBC);
+    const tolPeso = Math.max(1, pesoNosso * 0.005);
+    const usaDeclarado = pesoDecl > 0 && Math.abs(pesoNosso - pesoDecl) <= tolPeso + 1e-9;
+    const pesoFinal = usaDeclarado ? pesoDecl : pesoNosso;
+    r.pesoCubadoInfo = { ...infoCubagem, pesoFinal, pesoCalculadoProprio: pesoNosso, usouPesoDeclarado: usaDeclarado && Math.abs(pesoNosso - pesoDecl) > 1e-9, pesoDeclaradoCte: r.cte.pesoBC, isentoCubagem, limiteIsencao: limiteIsencao || null };
 
     if (!indicesPorParceiro[pCalc.id]) indicesPorParceiro[pCalc.id] = buildAbrangenciaIndex(pCalc.abrangencia || []);
     const enderecoConsulta = r.tipoOperacao === 'devolucao' ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
@@ -2055,7 +2062,10 @@ function encontrarTarifa(motor, uf, regiao) {
 
 function calcFaixaPeso(peso, tarifaRow, faixasPeso, baseExcedente) {
   if (peso === null || peso === undefined || isNaN(peso)) return { valor: null, explicacao: 'Peso não informado no CT-e.' };
-  const valores = tarifaRow.valores || [];
+  // valores monetários da tabela sempre em centavos (2 casas), como a transportadora cobra —
+  // planilhas com fórmula (ex: valor × fator) importavam 226,14204375 / 2,11845375 e
+  // geravam diferenças de centavos em todo CT-e
+  const valores = (tarifaRow.valores || []).map(v => (typeof v === 'number' ? clamp2(v) : v));
   for (let i = 0; i < faixasPeso.length; i++) {
     if (peso <= faixasPeso[i]) {
       const de = i === 0 ? 0 : faixasPeso[i - 1];
@@ -2064,7 +2074,7 @@ function calcFaixaPeso(peso, tarifaRow, faixasPeso, baseExcedente) {
   }
   const ultimaFaixa = faixasPeso[faixasPeso.length - 1];
   const valorUltimo = valores[valores.length - 1] ?? 0;
-  const excedenteRate = tarifaRow.excedente || 0;
+  const excedenteRate = clamp2(Number(tarifaRow.excedente) || 0);
   if (baseExcedente === 'por_fracao_100') {
     const fracoes = Math.ceil((peso - ultimaFaixa) / 100);
     const valor = clamp2(valorUltimo + fracoes * excedenteRate);
@@ -2091,6 +2101,7 @@ function getRegraValor(regra, campo, tarifaRow, fallback) {
   if (isNaN(n)) return fallback;
   if (campo === 'pct' && regra.tipo === 'percentual_com_minimo') n = normalizaPercentualCarga(n);
   if (campo === 'pct' && regra.tipo === 'percentual_sobre_subtotal' && n > 1) n = n / 100;
+  if (campo !== 'pct') n = clamp2(n); // valores fixos/mínimos em R$: 2 casas
   return n;
 }
 
@@ -5058,6 +5069,7 @@ function renderInfoCubagem(r) {
     <div class="mt-1.5 text-[11px] ${cls} border rounded-lg px-2.5 py-1.5">
       ${divergePeso ? '⚠ ' : ''}Cubagem própria: ${info.itensComDimensao} de ${info.totalItens} item(ns) da NF-e com dimensão cadastrada → volume total ${fmtNum(info.volumeTotalM3, 3)} m³ × fator ${fmtNum(info.fatorCubagem)} = peso cubado ${fmtBRL(info.pesoCubado).replace('R$','')}kg. Peso real: ${fmtNum(declarado != null ? (r.cte.pesoReal ?? 0) : 0)}kg. <strong>Peso usado: ${fmtNum(info.pesoFinal)}kg</strong> (o maior entre os dois)${declarado != null ? `, contra ${fmtNum(declarado)}kg que a transportadora declarou no CT-e` : ''}.
       ${info.semDimensao.length ? `<br>${info.semDimensao.length} produto(s) sem dimensão cadastrada na planilha: ${info.semDimensao.slice(0,5).map(s=>escapeHtml(s)).join(', ')}${info.semDimensao.length>5?'…':''}` : ''}
+      ${info.usouPesoDeclarado ? `<br>Nosso peso (${fmtNum(info.pesoCalculadoProprio)} kg) ficou a ${fmtNum(Math.abs(info.pesoCalculadoProprio - info.pesoFinal))} kg do declarado no CT-e — dentro da tolerância de arredondamento (até 1 kg ou 0,5%), então o cálculo usou o peso do CT-e (${fmtNum(info.pesoFinal)} kg).` : ''}
       ${apontaErroTaxa ? `<br><strong>⚠ O peso bate certinho com o CT-e — a diferença no Frete Peso não é por peso errado, é a taxa/faixa de excedente que não confere com a tabela negociada.</strong>` : ''}
     </div>`;
 }
@@ -6425,7 +6437,7 @@ function confirmarImportacao() {
       if (UFS_BR.has(ufLida)) ufAnterior = ufLida;
       else if (!ufLida && (l.regiao || '').toString().trim() && ufAnterior && parseNumeroPlanilha(l['faixa_0'])) l.uf = ufAnterior;
       const valores = [];
-      for (let i = 0; i < nFaixas; i++) valores.push(parseNumeroPlanilha(l['faixa_'+i]) || 0);
+      for (let i = 0; i < nFaixas; i++) valores.push(clamp2(parseNumeroPlanilha(l['faixa_'+i]) || 0));
       const extras = {};
       (st.regrasImport || []).forEach(r => {
         if (!r.nome) return;
@@ -6437,14 +6449,14 @@ function confirmarImportacao() {
           if (n !== null && r.tipo === 'percentual_sobre_subtotal' && n > 1) n = n / 100;
           if (n !== null) extras[r.id+'_pct'] = n;
         }
-        if (r.colMin != null) { const n = num(row[r.colMin], false); if (n !== null) extras[r.id+'_min'] = n; }
-        if (r.colValor != null) { const n = num(row[r.colValor], false); if (n !== null) extras[r.id+'_valor'] = n; }
+        if (r.colMin != null) { const n = num(row[r.colMin], false); if (n !== null) extras[r.id+'_min'] = clamp2(n); }
+        if (r.colValor != null) { const n = num(row[r.colValor], false); if (n !== null) extras[r.id+'_valor'] = clamp2(n); }
       });
       return {
         uf: (l.uf || '').toString().toUpperCase().trim(),
         regiao: (l.regiao || '').toString().trim(),
         valores,
-        excedente: parseNumeroPlanilha(l.excedente) || 0,
+        excedente: clamp2(parseNumeroPlanilha(l.excedente) || 0),
         extras,
       };
     }).filter(t => UFS_BR.has(t.uf) && t.regiao); // só linhas com UF de verdade (pula sub-cabeçalhos/cabeçalhos repetidos)
