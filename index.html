@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-11-30-arredondamento-tabela';
+const APP_VERSION = '2026-11-30-leitura-pesos-xml';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1173,6 +1173,27 @@ function buscarTagPorPrefixo(root, prefixo) {
   return null;
 }
 
+
+// Cada transportadora nomeia os pesos do CT-e (infQ/tpMed) de um jeito: PESO REAL, PESO BRUTO,
+// PESO DECLARADO, PESO AFERIDO, PESO TAXADO, PESO BASE DE CALCULO, PESO CUBADO… Classifica por
+// palavra-chave em vez de exigir o nome exato.
+function identificarPesosCte(pesosKg) {
+  const achar = (re) => { const p = pesosKg.find(x => re.test(x.tp)); return p ? p.val : null; };
+  let pesoBC = achar(/BASE|CALC|TAXAD|TARIF|FATURAD|COBRAD|CONSIDERAD/);
+  let pesoReal = achar(/REAL|BRUT|DECLARAD|AFERID|BALANCA|FISICO|LIQUID|MERCADORIA/);
+  const pesoCubadoXml = achar(/CUB/);
+  if (pesoReal == null) {
+    // só "PESO"/"KG" genérico: o que não for base de cálculo nem cubado
+    const generico = pesosKg.find(x => !/BASE|CALC|TAXAD|TARIF|FATURAD|COBRAD|CONSIDERAD|CUB/.test(x.tp));
+    if (generico) pesoReal = generico.val;
+  }
+  if (pesoBC == null && (pesoReal != null || pesoCubadoXml != null)) {
+    // sem base de cálculo explícita: a transportadora cobra pelo maior entre real e cubado
+    pesoBC = Math.max(pesoReal || 0, pesoCubadoXml || 0) || null;
+  }
+  return { pesoReal, pesoBC, pesoCubadoXml };
+}
+
 function parseCteXml(xmlString, fileName) {
   const doc = new DOMParser().parseFromString(xmlString, 'application/xml');
   if (doc.getElementsByTagName('parsererror').length) return null;
@@ -1230,11 +1251,16 @@ function parseCteXml(xmlString, fileName) {
 
   // pesos / cubagem
   const qtds = {};
+  const pesosKg = []; // todas as medidas em KG (cUnid 01), com o nome que a transportadora usou
   if (infCarga) {
     Array.from(infCarga.getElementsByTagName('infQ')).forEach(q => {
       const tp = xmlText(q, 'tpMed');
       const val = xmlNum(q, 'qCarga');
       if (tp) qtds[tp.trim().toUpperCase()] = val;
+      const cUnid = xmlText(q, 'cUnid');
+      if (val != null && (cUnid === '01' || (!cUnid && /PESO|KG/i.test(tp || '')))) {
+        pesosKg.push({ tp: (tp || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), val });
+      }
       // cUnid 00 = metro cúbico (padrão do CT-e), independente do texto do tpMed
       if (xmlText(q, 'cUnid') === '00' && val != null && qtds._m3 == null) qtds._m3 = val;
     });
@@ -1280,8 +1306,8 @@ function parseCteXml(xmlString, fileName) {
     compsBrutos,
 
     vCarga: xmlNum(infCarga, 'vCarga'),
-    pesoReal: qtds['PESO REAL'] ?? null,
-    pesoBC: qtds['PESO BASE DE CALCULO'] ?? qtds['PESO BASE DE CÁLCULO'] ?? null,
+    ...identificarPesosCte(pesosKg),
+    pesosXml: pesosKg.map(p => ({ tp: p.tp, val: p.val })),
     m3: qtds['M3'] ?? qtds['M³'] ?? qtds._m3 ?? (Object.entries(qtds).find(([k]) => /^(M3|M³|METROS? CUBICOS?|CUBAGEM)\b/.test(k.normalize('NFD').replace(/[\u0300-\u036f]/g, '')))?.[1]) ?? null,
 
     pICMS: xmlNum(icms00, 'pICMS') ?? buscarTagPorPrefixo(icms00, 'pICMS') ?? buscarTagEmQualquerLugar(infCte, 'pICMS') ?? buscarTagPorPrefixo(icmsWrapper, 'pICMS'),
@@ -5199,7 +5225,7 @@ function abrirDetalheCte(idx) {
         <div>
           <div class="text-sm font-semibold text-ink-900">CT-e ${escapeHtml(r.cte.nCT)} · ${escapeHtml(r.parceiro.nome)}</div>
           ${r.origemDivergente ? `<div class="text-xs mt-1 mb-1 px-2 py-1 rounded-lg bg-orange-50 text-orange-800 border border-orange-200">⚠ <strong>Erro de origem na emissão:</strong> o CT-e saiu de ${escapeHtml(r.origemDivergente.municipio)}/${escapeHtml(r.origemDivergente.uf)}, mas a origem cadastrada do parceiro é ${escapeHtml(r.origemDivergente.esperado || '—')}. Validado normalmente pela tabela (pelo destino), junto com os demais.</div>` : ''}
-          <div class="text-xs text-ink-400">${escapeHtml(r.cte.destMun)}/${escapeHtml(r.cte.destUF)} · região "${escapeHtml(r.calc.regiaoEncontrada || '—')}" · peso base cálc. ${fmtNum(r.cte.pesoBC ?? r.cte.pesoReal)} kg${r.pesoCubadoInfo ? ` <span class="text-ink-300">(peso usado no cálculo: ${fmtNum(r.pesoCubadoInfo.pesoFinal)} kg — ${r.pesoCubadoInfo.isentoCubagem ? `isento de cubagem: volume ${fmtNum(r.pesoCubadoInfo.volumeTotalM3, 3)} m³ ≤ ${fmtNum(r.pesoCubadoInfo.limiteIsencao, 2)} m³, peso real` : 'cubagem própria'})</span>` : ''}${!r.pesoCubadoInfo && r.calc.isencaoCubagem ? `<div class="mt-0.5 ${r.calc.isencaoCubagem.isento ? 'text-emerald-700' : 'text-ink-500'}">${r.calc.isencaoCubagem.isento ? '✓ ' : ''}${escapeHtml(r.calc.isencaoCubagem.texto)}</div>` : ''}</div>
+          <div class="text-xs text-ink-400">${escapeHtml(r.cte.destMun)}/${escapeHtml(r.cte.destUF)} · região "${escapeHtml(r.calc.regiaoEncontrada || '—')}" · peso base cálc. ${fmtNum(r.cte.pesoBC ?? r.cte.pesoReal)} kg${(r.cte.pesosXml && r.cte.pesosXml.length) ? ` <span class="text-ink-400">(XML: ${r.cte.pesosXml.map(p => `${escapeHtml(p.tp || 'PESO')} ${fmtNum(p.val)}kg`).join(' · ')})</span>` : (r.cte.pesosXml ? ' <span class="text-amber-700">(XML do CT-e sem peso em KG)</span>' : '')}${r.pesoCubadoInfo ? ` <span class="text-ink-300">(peso usado no cálculo: ${fmtNum(r.pesoCubadoInfo.pesoFinal)} kg — ${r.pesoCubadoInfo.isentoCubagem ? `isento de cubagem: volume ${fmtNum(r.pesoCubadoInfo.volumeTotalM3, 3)} m³ ≤ ${fmtNum(r.pesoCubadoInfo.limiteIsencao, 2)} m³, peso real` : 'cubagem própria'})</span>` : ''}${!r.pesoCubadoInfo && r.calc.isencaoCubagem ? `<div class="mt-0.5 ${r.calc.isencaoCubagem.isento ? 'text-emerald-700' : 'text-ink-500'}">${r.calc.isencaoCubagem.isento ? '✓ ' : ''}${escapeHtml(r.calc.isencaoCubagem.texto)}</div>` : ''}</div>
           <div class="text-xs text-ink-400 mt-0.5">${nfsTxt}${emissaoTxt}${canalTxt} · chave CT-e <span class="font-mono text-[10px]">${escapeHtml(r.cte.chave)}</span></div>
           ${renderAbrangenciaUsada(r)}
           ${infoNotaCliente}
