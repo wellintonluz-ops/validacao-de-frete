@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-11-25-acesso-nathalia';
+const APP_VERSION = '2026-11-30-historico-paginas';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -466,6 +466,17 @@ const DataLayer = {
     if (sinc) return sinc;
     const snap = await db.collection('validacoes').orderBy('criadoEm', 'desc').limit(30).get();
     return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  },
+  // TODOS os lotes: os 30 mais recentes vêm da sincronização em tempo real; os mais antigos são lidos
+  // uma vez (e reaproveitados por 10 min) — assim o Histórico, o Painel e as Análises não perdem os antigos
+  async listHistoricoTodos(forcar) {
+    const recentes = await this.listHistorico();
+    if (OFFLINE_MODE || recentes.length < 30) return recentes;
+    const c = STATE._histTodosCache;
+    if (forcar || !c || Date.now() - c.t > 10 * 60 * 1000) STATE._histTodosCache = { t: Date.now(), lista: await this.listHistoricoCompleto() };
+    const porId = new Map(STATE._histTodosCache.lista.map(h => [h.id, h]));
+    recentes.forEach(h => porId.set(h.id, h)); // os sincronizados são a versão mais nova
+    return Array.from(porId.values()).sort((a, b) => (b.criadoEm || '').localeCompare(a.criadoEm || ''));
   },
   async listHistoricoCompleto() {
     if (OFFLINE_MODE) return (localDB_read().historico || []);
@@ -3015,7 +3026,7 @@ document.addEventListener('DOMContentLoaded', () => {
 async function renderDashboard() {
   const el = $('#dashboardContent');
   const parceiros = STATE.parceiros;
-  const historico = await DataLayer.listHistorico().catch(() => []);
+  const historico = await DataLayer.listHistoricoTodos().catch(() => []);
   STATE.historico = historico;
 
   const totalCtesValidados = historico.reduce((a,h) => a + (h.resumo?.total || 0), 0);
@@ -6593,19 +6604,58 @@ async function abrirHistoricoDetalhe(indice) {
   setTimeout(() => renderResultadosValidacao(), 0);
 }
 
+const HIST_POR_PAGINA = 20;
 async function renderHistorico() {
   const el = $('#historicoContent');
-  el.innerHTML = `<h1 class="text-2xl font-bold text-ink-900 mb-1">Histórico</h1><p class="text-sm text-ink-400 mb-6">Últimos lotes de validação processados</p><div id="historicoLista">${skeletonRows()}</div>`;
-  const historico = await DataLayer.listHistorico().catch(() => []);
+  el.innerHTML = `<h1 class="text-2xl font-bold text-ink-900 mb-1">Histórico</h1><p class="text-sm text-ink-400 mb-6">Todos os lotes de validação processados</p><div id="historicoLista">${skeletonRows()}</div>`;
+  const historico = await DataLayer.listHistoricoTodos().catch(e => { console.error(e); return null; });
+  if (!historico) { $('#historicoLista').innerHTML = `<div class="bg-red-50 border border-red-200 text-red-700 rounded-2xl p-4 text-sm">Não foi possível carregar o Histórico agora. Tente de novo em instantes.</div>`; return; }
   STATE.historico = historico;
+  desenharHistorico();
+}
+
+function desenharHistorico() {
+  const historico = STATE.historico || [];
   const lista = $('#historicoLista');
+  if (!lista) return;
 
   if (historico.length === 0) {
     lista.innerHTML = emptyState('Nenhuma validação registrada ainda', 'Envie um lote de CT-es na aba Validar Fretes.');
     return;
   }
+  // busca (fatura, arquivo, transportadora, quem salvou) + páginas de 20
+  const busca = normBusca(STATE._histBusca || '');
+  const filtrados = busca ? historico.filter(h => normBusca([h.numeroFatura, h.nomeArquivo, (h.resumo?.parceiros || []).join(' '), h.criadoPor, h.vencimentoFatura ? fmtDataCurtaISO(h.vencimentoFatura) : ''].join(' ')).includes(busca)) : historico;
+  const totalPaginas = Math.max(1, Math.ceil(filtrados.length / HIST_POR_PAGINA));
+  const pagina = STATE._histPagina = Math.min(Math.max(1, STATE._histPagina || 1), totalPaginas);
+  const ini = (pagina - 1) * HIST_POR_PAGINA;
+  const daPagina = filtrados.slice(ini, ini + HIST_POR_PAGINA);
+  const botoesPaginas = () => {
+    if (totalPaginas <= 1) return '';
+    const nums = new Set([1, totalPaginas, pagina - 1, pagina, pagina + 1].filter(n => n >= 1 && n <= totalPaginas));
+    const ordem = Array.from(nums).sort((a, b) => a - b);
+    let html = '', ant = 0;
+    ordem.forEach(n => {
+      if (n - ant > 1) html += '<span class="px-1 text-ink-300">…</span>';
+      html += `<button data-hist-pag="${n}" class="min-w-[32px] px-2 py-1 rounded-lg border text-xs font-medium ${n === pagina ? 'bg-ink-900 text-white border-ink-900' : 'bg-white text-ink-600 border-ink-200 hover:bg-ink-50'}">${n}</button>`;
+      ant = n;
+    });
+    return `<div class="flex items-center gap-1">
+      <button data-hist-pag="${pagina - 1}" ${pagina === 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-ink-200 bg-white text-xs text-ink-600 hover:bg-ink-50 disabled:opacity-40">← Anterior</button>
+      ${html}
+      <button data-hist-pag="${pagina + 1}" ${pagina === totalPaginas ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-ink-200 bg-white text-xs text-ink-600 hover:bg-ink-50 disabled:opacity-40">Próxima →</button>
+    </div>`;
+  };
 
   lista.innerHTML = `
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+      <input id="histBusca" value="${escapeHtml(STATE._histBusca || '')}" placeholder="Buscar fatura, arquivo, transportadora…" class="w-80 border border-ink-200 rounded-lg px-3 py-2 text-sm">
+      <div class="flex items-center gap-4">
+        <span class="text-xs text-ink-400">${filtrados.length ? `Mostrando ${ini + 1}–${ini + daPagina.length} de ${filtrados.length} lote(s)${busca ? ` (de ${historico.length})` : ''}` : 'Nenhum lote encontrado'}</span>
+        ${botoesPaginas()}
+      </div>
+    </div>
+    ${!filtrados.length ? emptyState('Nada encontrado', 'Nenhum lote com esse termo — ajuste a busca.') : `
     <div class="bg-white rounded-2xl shadow-panel border border-ink-100 overflow-hidden">
       <table class="w-full text-sm">
         <thead>
@@ -6623,7 +6673,8 @@ async function renderHistorico() {
           </tr>
         </thead>
         <tbody class="divide-y divide-ink-100">
-          ${historico.map((h, i) => {
+          ${daPagina.map(h => {
+            const i = historico.indexOf(h); // posição na lista completa (usada ao abrir o lote)
             const temDetalhe = h.detalheDisponivel && (Array.isArray(h.resultados) || h.detalheEmPartes > 0);
             // Faturado = Cliente pagou − Cobrado (recalcula pelos totais gravados — lotes antigos tinham o ajuste "Sem erro")
             const fatCalc = (h.resumo?.totalClientePagou != null && h.resumo?.totalCobrado != null) ? clamp2(h.resumo.totalClientePagou - h.resumo.totalCobrado) : h.resumo?.faturado;
@@ -6646,8 +6697,15 @@ async function renderHistorico() {
         </tbody>
       </table>
     </div>
+    ${totalPaginas > 1 ? `<div class="mt-3 flex justify-end">${botoesPaginas()}</div>` : ''}`}
     <p class="text-xs text-ink-300 mt-3">Clique num lote pra reabrir a comparação linha a linha (como na aba Validar Fretes). Lotes muito grandes ou salvos antes dessa função ficam só com o resumo — nesse caso, exporte o Excel na hora ou rode a validação de novo com o mesmo .zip. Os arquivos .zip originais não ficam armazenados no site.</p>
   `;
+  $$('[data-hist-pag]').forEach(b => b.addEventListener('click', () => { STATE._histPagina = parseInt(b.dataset.histPag, 10); desenharHistorico(); $('#historicoContent').scrollIntoView({ block: 'start' }); }));
+  const inp = $('#histBusca');
+  if (inp) {
+    let t;
+    inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { STATE._histBusca = inp.value; STATE._histPagina = 1; desenharHistorico(); const n = $('#histBusca'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); });
+  }
 }
 function skeletonRows() {
   return `<div class="space-y-2">${Array.from({length:4}).map(()=>'<div class="h-12 skeleton rounded-xl"></div>').join('')}</div>`;
@@ -6959,7 +7017,7 @@ async function renderTratativas() {
 
   // resumo de devolução/reentrega (prejuízo direto — valor total cobrado) e trajetos
   // atípicos (sem tabela pra comparar) — somado em todos os lotes
-  const historico = await DataLayer.listHistorico().catch(() => []);
+  const historico = await DataLayer.listHistoricoTodos().catch(() => []);
   const totalDevolucoes = historico.reduce((a, h) => a + (h.resumo?.devolucoes || 0), 0);
   const valorDevolucoes = historico.reduce((a, h) => a + (h.resumo?.valorDevolucoes || 0), 0);
   const totalOutros = historico.reduce((a, h) => a + (h.resumo?.outrosFluxos || 0), 0);
