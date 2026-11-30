@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-11-30-leitura-pesos-xml';
+const APP_VERSION = '2026-11-30-peso-bruto-nfe';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -942,7 +942,7 @@ const DataLayer = {
       return { novas: lista.length, completadas: 0, jaExistiam: 0 };
     }
     // só o que o site usa (sem descrição de produto/destinatário) — documentos menores, gravação mais rápida
-    const enxuta = (n) => limparParaFirestore({ chave: n.chave, nNF: n.nNF, serie: n.serie, dhEmi: n.dhEmi, vNF: n.vNF, vFrete: n.vFrete,
+    const enxuta = (n) => limparParaFirestore({ chave: n.chave, nNF: n.nNF, serie: n.serie, dhEmi: n.dhEmi, vNF: n.vNF, vFrete: n.vFrete, pesoB: n.pesoB ?? null,
       itens: (n.itens || []).map(i => ({ cProd: i.cProd, qCom: i.qCom })), fluxo: !!n.fluxo, obsFluxo: n.obsFluxo || null,
       arquivoOrigem: n.arquivoOrigem || null, importadoEm: n.importadoEm || null });
     const porBalde = {};
@@ -1466,6 +1466,13 @@ function parseNFeXml(xmlString, fileName) {
     destNome: xmlText(dest, 'xNome'),
     vNF: xmlNum(icmsTot, 'vNF'),
     vFrete: xmlNum(icmsTot, 'vFrete'),
+    // peso bruto/líquido da nota: soma dos volumes (transp/vol/pesoB e pesoL)
+    ...(() => {
+      const transp = infNFe.getElementsByTagName('transp')[0];
+      const vols = transp ? Array.from(transp.getElementsByTagName('vol')) : [];
+      const soma = (tag) => { const vs = vols.map(v => xmlNum(v, tag)).filter(v => v != null && !isNaN(v)); return vs.length ? clamp2(vs.reduce((a, b) => a + b, 0)) : null; };
+      return { pesoB: soma('pesoB'), pesoL: soma('pesoL') };
+    })(),
     itens,
     ...(() => {
       // observações da nota (infAdic: infCpl, infAdFisco, obsCont) — "FLUXO" = reposição
@@ -1828,6 +1835,18 @@ function enriquecerComNotasFiscais(resultados, nfes) {
     // guarda os itens de todas as notas (mesmo sem vFrete) pra eventualmente recalcular a cubagem
     const itensTodas = nfesEncontradas.flatMap(n => n.itens || []);
     r._itensNFe = itensTodas.length ? itensTodas : null;
+    // peso bruto das NF-es (transp/vol/pesoB): vira o peso REAL quando o XML do CT-e não traz
+    // peso — só usa se TODAS as notas do CT-e encontradas tiverem pesoB e todas as notas do CT-e casaram
+    const pesosB = nfesEncontradas.map(n => n.pesoB);
+    const todasComPeso = nfesEncontradas.length > 0 && nfesEncontradas.length === notas.filter(nf => nf.chave).length && pesosB.every(v => v != null && v > 0);
+    r._pesoBrutoNotas = todasComPeso ? clamp2(pesosB.reduce((a, b) => a + b, 0)) : null;
+    if (r._pesoBrutoNotas && !(r.cte.pesoReal > 0) && (r.cte.pesoRealFonte == null || r.cte.pesoRealFonte === 'nfe')) {
+      const mudou = r.cte.pesoReal !== r._pesoBrutoNotas;
+      r.cte.pesoReal = r._pesoBrutoNotas;
+      r.cte.pesoRealFonte = 'nfe';
+      // CT-e sem peso de cálculo: recalcula já com o peso da nota (a cubagem, se houver, roda depois)
+      if (mudou && r.cte.pesoBC == null && r.parceiro) { try { recalcularResultado(r); } catch (e) { console.warn('[peso NF-e] recálculo', e); } }
+    }
     // "FLUXO" nas observações da NF-e -> reposição (prejuízo total, igual devolução)
     const fluxoNota = !!notaComFluxo;
     // nota importada antes da leitura das observações existir: não dá pra saber se tem FLUXO
@@ -3275,7 +3294,7 @@ function trimResultadoParaHistorico(r) {
       destMun: r.cte.destMun, destUF: r.cte.destUF, destCEP: r.cte.destCEP,
       xMunIni: r.cte.xMunIni, UFIni: r.cte.UFIni,
       remNome: r.cte.remNome, remCEP: r.cte.remCEP, remMun: r.cte.remMun, remUF: r.cte.remUF,
-      vTPrest: r.cte.vTPrest, vCarga: r.cte.vCarga, pesoBC: r.cte.pesoBC, pesoReal: r.cte.pesoReal,
+      vTPrest: r.cte.vTPrest, vCarga: r.cte.vCarga, pesoBC: r.cte.pesoBC, pesoReal: r.cte.pesoReal, pesoRealFonte: r.cte.pesoRealFonte || null,
       pICMS: r.cte.pICMS, vICMS: r.cte.vICMS,
       comps: r.cte.comps, compsBrutos: r.cte.compsBrutos,
       notasFiscais: r.cte.notasFiscais,
@@ -5093,7 +5112,7 @@ function renderInfoCubagem(r) {
   const cls = (divergePeso || apontaErroTaxa) ? 'text-amber-800 bg-amber-50 border-amber-200' : 'text-ink-400 bg-ink-50 border-ink-200';
   return `
     <div class="mt-1.5 text-[11px] ${cls} border rounded-lg px-2.5 py-1.5">
-      ${divergePeso ? '⚠ ' : ''}Cubagem própria: ${info.itensComDimensao} de ${info.totalItens} item(ns) da NF-e com dimensão cadastrada → volume total ${fmtNum(info.volumeTotalM3, 3)} m³ × fator ${fmtNum(info.fatorCubagem)} = peso cubado ${fmtBRL(info.pesoCubado).replace('R$','')}kg. Peso real: ${fmtNum(declarado != null ? (r.cte.pesoReal ?? 0) : 0)}kg. <strong>Peso usado: ${fmtNum(info.pesoFinal)}kg</strong> (o maior entre os dois)${declarado != null ? `, contra ${fmtNum(declarado)}kg que a transportadora declarou no CT-e` : ''}.
+      ${divergePeso ? '⚠ ' : ''}Cubagem própria: ${info.itensComDimensao} de ${info.totalItens} item(ns) da NF-e com dimensão cadastrada → volume total ${fmtNum(info.volumeTotalM3, 3)} m³ × fator ${fmtNum(info.fatorCubagem)} = peso cubado ${fmtBRL(info.pesoCubado).replace('R$','')}kg. Peso real: ${fmtNum(r.cte.pesoReal ?? 0)}kg${r.cte.pesoRealFonte === 'nfe' ? ' (peso bruto da NF-e — o CT-e não trouxe peso)' : ''}. <strong>Peso usado: ${fmtNum(info.pesoFinal)}kg</strong> (o maior entre os dois)${declarado != null ? `, contra ${fmtNum(declarado)}kg que a transportadora declarou no CT-e` : ''}.
       ${info.semDimensao.length ? `<br>${info.semDimensao.length} produto(s) sem dimensão cadastrada na planilha: ${info.semDimensao.slice(0,5).map(s=>escapeHtml(s)).join(', ')}${info.semDimensao.length>5?'…':''}` : ''}
       ${info.usouPesoDeclarado ? `<br>Nosso peso (${fmtNum(info.pesoCalculadoProprio)} kg) ficou a ${fmtNum(Math.abs(info.pesoCalculadoProprio - info.pesoFinal))} kg do declarado no CT-e — dentro da tolerância de arredondamento (até 1 kg ou 0,5%), então o cálculo usou o peso do CT-e (${fmtNum(info.pesoFinal)} kg).` : ''}
       ${apontaErroTaxa ? `<br><strong>⚠ O peso bate certinho com o CT-e — a diferença no Frete Peso não é por peso errado, é a taxa/faixa de excedente que não confere com a tabela negociada.</strong>` : ''}
