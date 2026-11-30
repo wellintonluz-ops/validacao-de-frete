@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-11-30-historico-paginas';
+const APP_VERSION = '2026-11-30-historico-transportadora';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -3303,7 +3303,8 @@ function montarRegistroHistorico(nomeLote, v) {
     qtdDivergenciaMenor: menor.length,
     valorDivergenteMaior: clamp2(maior.reduce((a,r) => a + divergenciaEfetiva(r), 0)),
     valorDivergenteMenor: clamp2(menor.reduce((a,r) => a + divergenciaEfetiva(r), 0)),
-    parceiros: Array.from(new Set(resultados.map(r => r.parceiro.nome))),
+    // inclui reentregas e trajetos atípicos — lote só de reentrega também mostra a transportadora
+    parceiros: Array.from(new Set([...resultados, ...(reentregas || []), ...(outrosFluxos || [])].map(r => r.parceiro && r.parceiro.nome).filter(Boolean))),
     semParceiro: semParceiro.length,
     devolucoes: devolucoesResultados.length,
     valorDevolucoes: clamp2(devolucoesResultados.reduce((a,r) => a + (r.cobrado||0), 0)),
@@ -6605,6 +6606,14 @@ async function abrirHistoricoDetalhe(indice) {
 }
 
 const HIST_POR_PAGINA = 20;
+// transportadoras do lote; lotes gravados antes da correção (só reentregas) tiram da quebra por mês
+function parceirosDoLote(h) {
+  const r = h.resumo || {};
+  if (r.parceiros && r.parceiros.length) return r.parceiros;
+  const doPorMes = new Set();
+  Object.values(r.porMes || {}).forEach(ps => Object.keys(ps).forEach(p => { if (p !== '(sem parceiro)') doPorMes.add(p); }));
+  return Array.from(doPorMes);
+}
 async function renderHistorico() {
   const el = $('#historicoContent');
   el.innerHTML = `<h1 class="text-2xl font-bold text-ink-900 mb-1">Histórico</h1><p class="text-sm text-ink-400 mb-6">Todos os lotes de validação processados</p><div id="historicoLista">${skeletonRows()}</div>`;
@@ -6625,7 +6634,7 @@ function desenharHistorico() {
   }
   // busca (fatura, arquivo, transportadora, quem salvou) + páginas de 20
   const busca = normBusca(STATE._histBusca || '');
-  const filtrados = busca ? historico.filter(h => normBusca([h.numeroFatura, h.nomeArquivo, (h.resumo?.parceiros || []).join(' '), h.criadoPor, h.vencimentoFatura ? fmtDataCurtaISO(h.vencimentoFatura) : ''].join(' ')).includes(busca)) : historico;
+  const filtrados = busca ? historico.filter(h => normBusca([h.numeroFatura, h.nomeArquivo, parceirosDoLote(h).join(' '), h.criadoPor, h.vencimentoFatura ? fmtDataCurtaISO(h.vencimentoFatura) : ''].join(' ')).includes(busca)) : historico;
   const totalPaginas = Math.max(1, Math.ceil(filtrados.length / HIST_POR_PAGINA));
   const pagina = STATE._histPagina = Math.min(Math.max(1, STATE._histPagina || 1), totalPaginas);
   const ini = (pagina - 1) * HIST_POR_PAGINA;
@@ -6686,7 +6695,7 @@ function desenharHistorico() {
               <td class="px-5 py-3 text-ink-800 font-semibold num">${escapeHtml(h.numeroFatura||'—')}</td>
               <td class="px-5 py-3 text-ink-600 text-xs num">${h.vencimentoFatura ? fmtDataCurtaISO(h.vencimentoFatura) : '—'}</td>
               <td class="px-5 py-3 text-ink-600">${escapeHtml(h.nomeArquivo||'—')}</td>
-              <td class="px-5 py-3 text-ink-600 text-xs">${escapeHtml((h.resumo?.parceiros||[]).join(', '))}</td>
+              <td class="px-5 py-3 text-ink-600 text-xs">${escapeHtml(parceirosDoLote(h).join(', '))}${h.resumo?.reentregas && h.resumo.reentregas === h.resumo.total ? ' <span class="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">só reentrega</span>' : ''}</td>
               <td class="px-5 py-3 text-right num">${h.resumo?.total ?? 0}</td>
               <td class="px-5 py-3 text-right num ${h.resumo?.qtdDivergenciaMaior ? 'text-red-600 font-semibold' : 'text-emerald-600'}">${h.resumo?.qtdDivergenciaMaior ?? 0}</td>
               <td class="px-5 py-3 text-right num font-semibold ${temFaturado ? (faturadoPositivo ? 'text-emerald-600' : 'text-red-600') : 'text-ink-300'}">${temFaturado ? (faturadoPositivo ? '' : '-') + fmtBRL(Math.abs(fatCalc)) : '—'}</td>
