@@ -5213,7 +5213,13 @@ async function trocarTabelaDoCte(idx, idTabela) {
 // (maior entre peso real e cubado). Não altera os valores calculados — pra isso, "Recalcular".
 async function completarInfoCubagemExibicao(r, idx) {
   try {
-    const p = parceiroCalculo(r);
+    // lote reaberto pelo Histórico guarda só {id, nome} do parceiro: busca o cadastro completo
+    const nomeOrig = nomeOriginalParceiro(r.parceiro);
+    const cadastro = (STATE.parceiros || []).find(x => !x.rascunho && x.id === r.parceiro.id)
+      || (STATE.parceiros || []).find(x => !x.rascunho && normalizaNomeParceiro(x.nome) === normalizaNomeParceiro(nomeOrig));
+    if (!cadastro) return;
+    const copiaParc = { ...r, parceiro: cadastro };
+    const p = parceiroCalculo(copiaParc);
     if (!p || !p.fatorCubagem) return;
     if (!r._itensNFe) {
       const chaves = (r.cte.notasFiscais || []).map(n => n.chave).filter(Boolean);
@@ -5225,7 +5231,7 @@ async function completarInfoCubagemExibicao(r, idx) {
     }
     const pm = await carregarMapaProdutosAtivo();
     if (!pm) return;
-    const copia = { ...r, cte: { ...r.cte }, calc: r.calc };
+    const copia = { ...r, parceiro: cadastro, cte: { ...r.cte }, calc: r.calc };
     const calcOriginal = r.calc;
     recalcularComCubagem([copia], pm);
     if (!copia.pesoCubadoInfo) return;
