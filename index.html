@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-01-cubagem-no-historico';
+const APP_VERSION = '2026-12-01-filtro-analises-vencimento';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -7179,13 +7179,49 @@ function valorAnalise(r) {
 }
 function somaAnalise(lista) { return clamp2(lista.reduce((a, r) => a + (valorAnalise(r) || 0), 0)); }
 
+// vencimento da fatura da análise em AAAA-MM-DD (ano digitado com 2 dígitos vira 20xx);
+// análises gravadas sem o vencimento pegam o do lote em que o CT-e foi salvo
+function vencimentoAnaliseISO(r) {
+  const v = r.vencimentoFatura || (STATE._vencPorChave || {})[r.chave] || null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || '');
+  if (!m) return null;
+  let ano = parseInt(m[1], 10);
+  if (ano < 100) ano += 2000;
+  return `${ano}-${m[2]}-${m[3]}`;
+}
+// completa (uma vez por sessão) o vencimento das análises antigas que não guardaram a fatura:
+// acha o lote de cada CT-e pelo registro de chaves e usa o vencimento da fatura desse lote
+async function completarVencimentoAnalises(lista) {
+  STATE._vencPorChave = STATE._vencPorChave || {};
+  STATE._vencBuscado = STATE._vencBuscado || {};
+  const historico = await DataLayer.listHistoricoTodos().catch(() => []);
+  const porId = {}, porFatura = {};
+  historico.forEach(h => { if (h.vencimentoFatura) { porId[h.id] = h.vencimentoFatura; if (h.numeroFatura) porFatura[h.numeroFatura] = h.vencimentoFatura; } });
+  const faltando = [];
+  lista.forEach(r => {
+    if (r.vencimentoFatura || !r.chave || STATE._vencPorChave[r.chave] || STATE._vencBuscado[r.chave]) return;
+    if (r.numeroFatura && porFatura[r.numeroFatura]) { STATE._vencPorChave[r.chave] = porFatura[r.numeroFatura]; return; }
+    faltando.push(r.chave);
+  });
+  const unicas = Array.from(new Set(faltando));
+  if (!unicas.length || OFFLINE_MODE) return;
+  unicas.forEach(c => { STATE._vencBuscado[c] = true; });
+  const alvo = new Set(unicas);
+  for (let i = 0; i < unicas.length; i += 30) {
+    const snap = await db.collection('registroChaves').where('chaves', 'array-contains-any', unicas.slice(i, i + 30)).get().catch(() => null);
+    if (!snap) continue;
+    snap.docs.forEach(d => { const venc = porId[d.id]; if (!venc) return; (d.data().chaves || []).forEach(c => { if (alvo.has(c)) STATE._vencPorChave[c] = venc; }); });
+  }
+}
+
 function filtrarAnalises(lista, f) {
   f = f || {};
   return lista.filter(r => {
     if (f.canal && (f.canal === '__sem__' ? !!r.canal : r.canal !== f.canal)) return false;
     if (f.transp && r.parceiroNome !== f.transp) return false;
     if (f.de || f.ate) {
-      const d = (r.dhEmi || '').slice(0, 10);
+      // período = VENCIMENTO da fatura a que o CT-e/NF pertence (mesma base dos indicadores)
+      const d = vencimentoAnaliseISO(r);
       if (!d) return false;
       if (f.de && d < f.de) return false;
       if (f.ate && d > f.ate) return false;
@@ -7237,6 +7273,7 @@ async function renderTratativas() {
   const canaisAnalises = Array.from(new Set(analisadasTodas.map(r => r.canal).filter(Boolean))).sort();
   const transpAnalises = Array.from(new Set(analisadasTodas.map(r => r.parceiroNome).filter(Boolean))).sort();
   const fA = STATE._filtrosAnalise = STATE._filtrosAnalise || {};
+  if (fA.de || fA.ate) await completarVencimentoAnalises(analisadasTodas).catch(e => console.warn('[vencimento análises]', e));
   const filtroAtivo = !!(fA.canal || fA.transp || fA.de || fA.ate);
   const analisadas = filtrarAnalises(analisadasTodas, fA);
   const lista = $('#tratativasLista');
@@ -7260,7 +7297,7 @@ async function renderTratativas() {
   lista.innerHTML = `
     <div class="mb-4 bg-white rounded-2xl border border-ink-100 px-4 py-3 flex flex-wrap items-end gap-3 text-xs">
       <span class="font-semibold text-ink-500 uppercase tracking-wide text-[11px] self-center">Filtros</span>
-      <label class="text-ink-500">Período (emissão do CT-e)
+      <label class="text-ink-500" title="Filtra pela data de vencimento da fatura a que o CT-e/NF pertence">Período (vencimento da fatura)
         <span class="flex items-center gap-1 mt-1">
           <input type="date" data-filtro-an="de" value="${escapeHtml(fA.de || '')}" class="border border-ink-200 rounded-lg px-2 py-1.5">
           <span class="text-ink-300">até</span>
@@ -7569,7 +7606,7 @@ function exportarTratativasXlsx() {
   const descFiltros = [
     `Tipo de erro: ${aba === 'todos' ? 'todos' : (infoClassif(aba) || {}).label || aba}`,
     `Status: ${infoStatus ? infoStatus.label : 'todos'}`,
-    `Período (emissão do CT-e): ${fA.de || fA.ate ? `${fA.de ? fmtDataCurtaISO(fA.de) : 'início'} a ${fA.ate ? fmtDataCurtaISO(fA.ate) : 'hoje'}` : 'todos'}`,
+    `Período (vencimento da fatura): ${fA.de || fA.ate ? `${fA.de ? fmtDataCurtaISO(fA.de) : 'início'} a ${fA.ate ? fmtDataCurtaISO(fA.ate) : 'hoje'}` : 'todos'}`,
     `Transportadora: ${fA.transp || 'todas'}`,
     `Canal: ${fA.canal ? (fA.canal === '__sem__' ? 'sem canal identificado' : fA.canal) : 'todos'}`,
   ];
