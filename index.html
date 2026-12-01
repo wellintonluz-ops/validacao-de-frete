@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-11-30-completa-peso-cte-salvo';
+const APP_VERSION = '2026-12-01-cubagem-no-historico';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1907,7 +1907,12 @@ function recalcularComCubagem(resultados, produtosMap) {
     const fator = pCalc.fatorCubagem;
     if (!fator) { semFator++; return; }
     const infoCubagem = calcularPesoCubado(r._itensNFe, produtosMap, fator);
-    if (!infoCubagem || infoCubagem.pesoCubado == null) return;
+    if (!infoCubagem) return;
+    if (infoCubagem.pesoCubado == null) {
+      // nenhum produto da nota com dimensão cadastrada: mostra o quadro avisando, cálculo segue com o peso do CT-e
+      r.pesoCubadoInfo = { ...infoCubagem, semCubagem: true, pesoFinal: r.cte.pesoBC ?? r.cte.pesoReal ?? null, pesoDeclaradoCte: r.cte.pesoBC, pesoRealCte: r.cte.pesoReal ?? null };
+      return;
+    }
     const pesoReal = r.cte.pesoReal || 0;
     const limiteIsencao = Number(pCalc.isencaoCubagemM3) || 0;
     const isentoCubagem = limiteIsencao > 0 && infoCubagem.volumeTotalM3 <= limiteIsencao + 1e-9 && pesoReal > 0;
@@ -1919,7 +1924,7 @@ function recalcularComCubagem(resultados, produtosMap) {
     const tolPeso = Math.max(1, pesoNosso * 0.005);
     const usaDeclarado = pesoDecl > 0 && Math.abs(pesoNosso - pesoDecl) <= tolPeso + 1e-9;
     const pesoFinal = usaDeclarado ? pesoDecl : pesoNosso;
-    r.pesoCubadoInfo = { ...infoCubagem, pesoFinal, pesoCalculadoProprio: pesoNosso, usouPesoDeclarado: usaDeclarado && Math.abs(pesoNosso - pesoDecl) > 1e-9, pesoDeclaradoCte: r.cte.pesoBC, isentoCubagem, limiteIsencao: limiteIsencao || null };
+    r.pesoCubadoInfo = { ...infoCubagem, pesoFinal, pesoCalculadoProprio: pesoNosso, usouPesoDeclarado: usaDeclarado && Math.abs(pesoNosso - pesoDecl) > 1e-9, pesoDeclaradoCte: r.cte.pesoBC, pesoRealCte: r.cte.pesoReal ?? null, isentoCubagem, limiteIsencao: limiteIsencao || null };
 
     if (!indicesPorParceiro[pCalc.id]) indicesPorParceiro[pCalc.id] = buildAbrangenciaIndex(pCalc.abrangencia || []);
     const enderecoConsulta = r.tipoOperacao === 'devolucao' ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
@@ -2350,6 +2355,8 @@ function recalcularResultado(r) {
   r.calculado = r.calc.totalCalculado;
   r.divergencia = (r.calculado !== null) ? clamp2(r.cobrado - r.calculado) : null;
   delete r.pesoCubadoInfo;
+  r._cubagemTentada = false;
+  if (!r._itensNFe && r.itensNFe) r._itensNFe = r.itensNFe;
   if (r._itensNFe && STATE.produtosMap) recalcularComCubagem([r], STATE.produtosMap);
 }
 // Troca a tabela usada por uma lista de CT-es (id = rascunho, ou null = tabela atual)
@@ -3380,6 +3387,9 @@ function trimResultadoParaHistorico(r) {
     canal: r.canal ?? null,
     pedido: r.pedido ?? null,
     tabelaAlternativa: r.tabelaAlternativa || null,
+    // quadro de cubagem + itens da NF-e: sem isso o detalhe reaberto pelo Histórico perdia a cubagem
+    pesoCubadoInfo: r.pesoCubadoInfo ? { ...r.pesoCubadoInfo, semDimensao: (r.pesoCubadoInfo.semDimensao || []).slice(0, 10) } : null,
+    itensNFe: r._itensNFe ? r._itensNFe.map(i => ({ cProd: i.cProd, qCom: i.qCom })) : null,
     reposicao: !!r.reposicao,
     reposicaoCte: !!r.reposicaoCte,
     freteNfOriginal: r.freteNfOriginal ?? null,
@@ -3521,6 +3531,7 @@ async function recalcularLoteAtual() {
     const nfes = await DataLayer.listNfesPorChaves(chaves).catch(() => []);
     if (nfes.length) enriquecerComNotasFiscais(v.resultados, nfes);
     await aplicarPlanilhaAoLote(v).catch(e => console.error(e));
+    v.resultados.forEach(r => { if (!r._itensNFe && r.itensNFe) r._itensNFe = r.itensNFe; r._cubagemTentada = false; });
     if (v.resultados.some(r => r._itensNFe)) {
       const produtosMap = await carregarMapaProdutosAtivo().catch(() => null);
       if (produtosMap) recalcularComCubagem(v.resultados, produtosMap);
@@ -4886,7 +4897,7 @@ function montarDetalhamentoDivergencias(r, desconsiderados) {
   // cubagem própria: só vale a pena registrar quando FRETE PESO está de fato cobrado a
   // maior — se bate ou é cobrado a menor, a cubagem não é o problema, não precisa aparecer
   const freteDivergeMaior = divergentesMaior.find(d => d.nome === 'FRETE PESO');
-  if (r.pesoCubadoInfo && freteDivergeMaior) {
+  if (r.pesoCubadoInfo && !r.pesoCubadoInfo.semCubagem && freteDivergeMaior) {
     const info = r.pesoCubadoInfo;
     const pesoDeclarado = info.pesoDeclaradoCte;
     const pesoBate = pesoDeclarado != null && Math.abs(info.pesoFinal - pesoDeclarado) <= 0.5;
@@ -5161,6 +5172,13 @@ async function aplicarClassificacaoEmMassa() {
 
 function renderInfoCubagem(r) {
   const info = r.pesoCubadoInfo;
+  if (info.semCubagem) {
+    return `
+    <div class="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border-amber-200 border rounded-lg px-2.5 py-1.5">
+      ⚠ Cubagem própria não calculada: nenhum dos ${info.totalItens} item(ns) da NF-e tem dimensão cadastrada na planilha de produtos${info.semDimensao && info.semDimensao.length ? ` (${info.semDimensao.slice(0,5).map(s=>escapeHtml(s)).join(', ')}${info.semDimensao.length>5?'…':''})` : ''}.
+      <br>Cálculo feito com o peso do CT-e: ${fmtNum(info.pesoFinal ?? 0)} kg${info.pesoRealCte != null ? ` (peso real ${fmtNum(info.pesoRealCte)} kg)` : ''}. Cadastre a dimensão pra conferir a cubagem da transportadora.
+    </div>`;
+  }
   const declarado = info.pesoDeclaradoCte;
   const pesoBate = declarado != null && Math.abs(info.pesoFinal - declarado) <= 0.5;
   const divergePeso = !pesoBate;
@@ -5189,9 +5207,42 @@ async function trocarTabelaDoCte(idx, idTabela) {
   toast(tabela ? `CT-e ${r.cte.nCT} recalculado com "${tabela.nome}".` : `CT-e ${r.cte.nCT} voltou pra tabela atual.`, 'success');
 }
 
+
+// Só pra EXIBIR o quadro de cubagem num CT-e reaberto pelo Histórico que foi salvo sem ele:
+// busca a NF-e salva e a planilha de produtos, e monta o quadro com a mesma regra do cálculo
+// (maior entre peso real e cubado). Não altera os valores calculados — pra isso, "Recalcular".
+async function completarInfoCubagemExibicao(r, idx) {
+  try {
+    const p = parceiroCalculo(r);
+    if (!p || !p.fatorCubagem) return;
+    if (!r._itensNFe) {
+      const chaves = (r.cte.notasFiscais || []).map(n => n.chave).filter(Boolean);
+      if (!chaves.length) return;
+      const nfes = await DataLayer.listNfesPorChaves(chaves).catch(() => []);
+      const itens = nfes.flatMap(n => n.itens || []);
+      if (!itens.length) return;
+      r._itensNFe = itens;
+    }
+    const pm = await carregarMapaProdutosAtivo();
+    if (!pm) return;
+    const copia = { ...r, cte: { ...r.cte }, calc: r.calc };
+    const calcOriginal = r.calc;
+    recalcularComCubagem([copia], pm);
+    if (!copia.pesoCubadoInfo) return;
+    r.pesoCubadoInfo = copia.pesoCubadoInfo;
+    r.calc = calcOriginal;
+    // reabre o detalhe se ele ainda estiver aberto
+    const aberto = document.querySelector('[data-detalhe-cte="' + idx + '"]');
+    if (aberto) { document.querySelectorAll('.fixed.inset-0').forEach(m => m.remove()); abrirDetalheCte(idx); }
+  } catch (e) { console.warn('[cubagem exibição]', e); }
+}
+
 function abrirDetalheCte(idx) {
   const r = STATE.ultimaValidacao.resultados[idx];
   if (!r) return;
+  if (!r._itensNFe && r.itensNFe) r._itensNFe = r.itensNFe;
+  // lote salvo antes de a cubagem ir pro Histórico: monta o quadro na hora (só exibição, não muda o cálculo salvo)
+  if (!r.pesoCubadoInfo && !r._cubagemTentada) { r._cubagemTentada = true; completarInfoCubagemExibicao(r, idx); }
   const reconciliacao = calcularReconciliacaoXml(r);
 
   const rows = r.calc.componentes.map(c => {
@@ -5299,6 +5350,7 @@ function abrirDetalheCte(idx) {
 
   const modal = document.createElement('div');
   modal.className = 'fixed inset-0 z-50 flex items-center justify-center bg-ink-950/50 p-4';
+  modal.dataset.detalheCte = String(idx);
   modal.innerHTML = `
     <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[85vh] overflow-y-auto fade-in">
       <div class="p-5 border-b border-ink-100 flex items-center justify-between sticky top-0 bg-white">
