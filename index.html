@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-01-filtro-analises-vencimento';
+const APP_VERSION = '2026-12-01-analises-paginas';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -7332,7 +7332,7 @@ async function renderTratativas() {
     <div id="tabelaTratativaAtiva"></div>
     <p class="text-xs text-ink-300 mt-3">Um CT-e com mais de uma classificação aparece em cada uma delas, com o valor e o status próprios. Diferença: erro de tabela/transportadora/proposta = subtotal calculado − subtotal cobrado (sem ICMS); plataforma, Intelipost e transportadora diferente da cotada = frete do cliente − frete cobrado. Negativo = prejuízo. CT-es classificados como "Sem erro" não aparecem aqui — servem só pra marcar que a divergência foi conferida e é aceitável.</p>
   `;
-  $$('[data-filtro-an]').forEach(el => el.addEventListener('change', () => { STATE._filtrosAnalise[el.dataset.filtroAn] = el.value; renderTratativas(); }));
+  $$('[data-filtro-an]').forEach(el => el.addEventListener('change', () => { STATE._filtrosAnalise[el.dataset.filtroAn] = el.value; STATE._anPagina = 1; renderTratativas(); }));
   const btnLimparAn = $('#btnLimparFiltrosAn');
   if (btnLimparAn) btnLimparAn.addEventListener('click', () => { STATE._filtrosAnalise = {}; renderTratativas(); });
   atualizarTextoExportar();
@@ -7342,11 +7342,13 @@ async function renderTratativas() {
 function mudarAbaTratativa(valor) {
   STATE._abaTratativaAtiva = valor;
   STATE._subAbaTratativaAtiva = 'todos'; // reseta o filtro de status ao trocar de tópico
+  STATE._anPagina = 1;
   renderTratativas();
 }
 
 function mudarSubAbaTratativa(valor) {
   STATE._subAbaTratativaAtiva = valor;
+  STATE._anPagina = 1;
   renderTabelaTratativa(STATE._analisadasCache || []);
   atualizarTextoExportar();
 }
@@ -7395,6 +7397,22 @@ function renderTabelaTratativa(analisadas) {
   const visiveis = new Set(filtrados.map(chaveSelAn));
   const selAn = STATE._selAnalises = new Set(Array.from(STATE._selAnalises || []).filter(k => visiveis.has(k)));
   STATE._filtradosAnCache = filtrados;
+  // paginação: 30 notas por página (a seleção continua valendo entre páginas)
+  const totalPaginasAn = Math.max(1, Math.ceil(filtrados.length / AN_POR_PAGINA));
+  const paginaAn = STATE._anPagina = Math.min(Math.max(1, STATE._anPagina || 1), totalPaginasAn);
+  const iniAn = (paginaAn - 1) * AN_POR_PAGINA;
+  const paginaLinhas = filtrados.slice(iniAn, iniAn + AN_POR_PAGINA);
+  const paginadorAn = totalPaginasAn <= 1 ? '' : `
+    <div class="flex items-center justify-between px-4 py-3 border-t border-ink-100 text-xs text-ink-500">
+      <span>Mostrando <strong class="text-ink-700">${iniAn + 1}–${iniAn + paginaLinhas.length}</strong> de ${filtrados.length}</span>
+      <span class="flex items-center gap-1">
+        <button onclick="irPaginaAnalises(1)" ${paginaAn === 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-ink-200 disabled:opacity-30 hover:bg-ink-50">«</button>
+        <button onclick="irPaginaAnalises(${paginaAn - 1})" ${paginaAn === 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-ink-200 disabled:opacity-30 hover:bg-ink-50">‹ Anterior</button>
+        <span class="px-2">Página <strong class="text-ink-700">${paginaAn}</strong> de ${totalPaginasAn}</span>
+        <button onclick="irPaginaAnalises(${paginaAn + 1})" ${paginaAn === totalPaginasAn ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-ink-200 disabled:opacity-30 hover:bg-ink-50">Próxima ›</button>
+        <button onclick="irPaginaAnalises(${totalPaginasAn})" ${paginaAn === totalPaginasAn ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-ink-200 disabled:opacity-30 hover:bg-ink-50">»</button>
+      </span>
+    </div>`;
 
   box.innerHTML = `
     <div class="flex flex-wrap gap-2 mb-4">
@@ -7413,13 +7431,13 @@ function renderTabelaTratativa(analisadas) {
       </select>
       <button id="btnStatusMassaAn" ${selAn.size ? '' : 'disabled'} class="bg-ink-900 hover:bg-ink-800 disabled:opacity-40 text-white font-medium rounded-lg px-3 py-1.5">Aplicar aos selecionados</button>
       <button id="btnLimparSelAn" class="text-ink-500 hover:text-ink-700">Limpar seleção</button>
-      <span class="ml-auto text-ink-400">Marque as linhas (ou a caixa do cabeçalho pra marcar todas as da tela) e escolha o status.</span>
+      <span class="ml-auto text-ink-400">Marque as linhas (ou a caixa do cabeçalho pra marcar todas as desta página) e escolha o status. A seleção continua ao trocar de página.</span>
     </div>
     <div class="bg-white rounded-2xl shadow-panel border border-ink-100 overflow-hidden">
       <table class="w-full text-sm">
         <thead>
           <tr class="bg-ink-50 text-ink-500 text-[11px] uppercase tracking-wide">
-            <th class="pl-4 pr-1 py-3"><input type="checkbox" id="chkTodosAn" class="w-4 h-4 rounded border-ink-300 cursor-pointer" title="Marcar/desmarcar todas as linhas da tela" ${filtrados.length && filtrados.every(r => selAn.has(chaveSelAn(r))) ? 'checked' : ''}></th>
+            <th class="pl-4 pr-1 py-3"><input type="checkbox" id="chkTodosAn" class="w-4 h-4 rounded border-ink-300 cursor-pointer" title="Marcar/desmarcar todas as linhas desta página" ${paginaLinhas.length && paginaLinhas.every(r => selAn.has(chaveSelAn(r))) ? 'checked' : ''}></th>
             <th class="text-left font-semibold px-4 py-3">CT-e</th>
             <th class="text-left font-semibold px-4 py-3">Emissão</th>
             <th class="text-left font-semibold px-4 py-3">Fatura</th>
@@ -7436,7 +7454,7 @@ function renderTabelaTratativa(analisadas) {
           </tr>
         </thead>
         <tbody class="divide-y divide-ink-100">
-          ${filtrados.map(r => `
+          ${paginaLinhas.map(r => `
             <tr class="hover:bg-ink-50/60 ${selAn.has(chaveSelAn(r)) ? 'bg-brand-50/50' : ''}">
               <td class="pl-4 pr-1 py-3"><input type="checkbox" class="chk-an w-4 h-4 rounded border-ink-300 cursor-pointer" data-sel="${escapeHtml(chaveSelAn(r))}" ${selAn.has(chaveSelAn(r)) ? 'checked' : ''}></td>
               <td class="px-4 py-3 num text-ink-700">${escapeHtml(r.nCT || '—')}</td>
@@ -7461,10 +7479,17 @@ function renderTabelaTratativa(analisadas) {
           `).join('')}
         </tbody>
       </table>
+      ${paginadorAn}
     </div>
     `}
   `;
   ligarSelecaoAnalises();
+}
+const AN_POR_PAGINA = 30;
+function irPaginaAnalises(n) {
+  STATE._anPagina = n;
+  renderTabelaTratativa(STATE._analisadasCache || []);
+  const box = $('#tratativasLista'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function chaveSelAn(r) { return r.chave + '|' + (r.classificacao || ''); }
