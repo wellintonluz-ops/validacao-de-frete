@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-07-tooltip-peso-cobrado-b';
+const APP_VERSION = '2026-12-07-tooltip-cubagem-cobrada';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -3341,6 +3341,13 @@ async function completarPesosCtesSalvos(ctes) {
       if ((novo.ctesComplementados || []).length && !(c.ctesComplementados || []).length) {
         c.tpCTe = novo.tpCTe ?? null; c.ctesComplementados = novo.ctesComplementados; mudou++;
       }
+      // salvo antes de guardar os pesos/cubagem do XML: completa só essas informações (não muda o peso do cálculo)
+      if ((!c.pesosXml && novo.pesosXml && novo.pesosXml.length) || (c.m3 === undefined && novo.m3 != null)) {
+        if (!c.pesosXml && novo.pesosXml) c.pesosXml = novo.pesosXml;
+        if (c.m3 === undefined && novo.m3 != null) c.m3 = novo.m3;
+        if (c.pesoCubadoXml == null && novo.pesoCubadoXml != null) c.pesoCubadoXml = novo.pesoCubadoXml;
+        mudou++;
+      }
       const semPeso = !(c.pesoReal > 0) && !(c.pesoBC > 0);
       const realDaNota = c.pesoRealFonte === 'nfe';
       if (!semPeso && !realDaNota) return;
@@ -3349,6 +3356,7 @@ async function completarPesosCtesSalvos(ctes) {
       if (novo.pesoBC != null) c.pesoBC = novo.pesoBC;
       if (novo.pesoCubadoXml != null) c.pesoCubadoXml = novo.pesoCubadoXml;
       if (novo.pesosXml) c.pesosXml = novo.pesosXml;
+      if (novo.m3 != null) c.m3 = novo.m3;
       mudou++;
     }));
     if (!mudou) continue;
@@ -5339,14 +5347,31 @@ function explicacaoCobradoFretePeso(r, valorCobrado) {
   if (!pesos.length && realDaNota && cte.pesoBC == null) {
     // CT-e salvo sem peso: o peso real veio do peso bruto da NF-e, não da transportadora
     linhas.push(`O CT-e (como está salvo) não traz o peso que a transportadora declarou — reimporte o XML do CT-e pra ler os pesos dele.`);
-    linhas.push(`Peso bruto da NF-e: ${fmtNum(cte.pesoReal)} kg${cte.m3 > 0 ? ` · volume ${fmtNum(cte.m3, 3)} m³` : ''}.`);
+    linhas.push(`Peso bruto da NF-e: ${fmtNum(cte.pesoReal)} kg.`);
   }
   const partes = (!pesos.length && realDaNota) ? [] : pesos.length
     ? pesos.map(p => `${p.tp || 'PESO'} ${fmtNum(p.val)} kg`)
     : [cte.pesoReal != null ? `peso real ${fmtNum(cte.pesoReal)} kg` : null, cte.pesoBC != null ? `peso base de cálculo ${fmtNum(cte.pesoBC)} kg` : null].filter(Boolean);
-  if (cte.m3 > 0) partes.push(`volume ${fmtNum(cte.m3, 3)} m³`);
   if (partes.length) linhas.push(`Declarado no CT-e: ${partes.join(' · ')}.`);
   else if (!realDaNota) linhas.push('O XML do CT-e não trouxe peso.');
+  // cubagem (m³) da transportadora × fator = peso cubado — e a nossa, pra comparar
+  const cadCub = (STATE.parceiros || []).find(x => !x.rascunho && r.parceiro && x.id === r.parceiro.id);
+  const pCub = parceiroCalculo(cadCub ? { ...r, parceiro: cadCub } : r) || {};
+  const fator = Number(pCub.fatorCubagem) || null;
+  const cubXml = cte.pesoCubadoXml != null && cte.pesoCubadoXml > 0 ? cte.pesoCubadoXml : null;
+  if (cte.m3 > 0) {
+    linhas.push(`Cubagem da transportadora: ${fmtNum(cte.m3, 3)} m³${fator ? ` × fator ${fmtNum(fator)} = ${fmtNum(clamp2(cte.m3 * fator))} kg cubado` : ''}${cubXml != null ? ` (peso cubado no CT-e: ${fmtNum(cubXml)} kg)` : ''}.`);
+  } else if (cubXml != null) {
+    linhas.push(`Cubagem da transportadora: o CT-e não informa os m³${cte.m3 === 0 ? ' (CUBAGEM M3 = 0)' : ''}${fator ? ` — pelo peso cubado de ${fmtNum(cubXml)} kg ÷ fator ${fmtNum(fator)} = ${fmtNum(cubXml / fator, 3)} m³` : ''}.`);
+  } else if (cte.m3 === undefined && !pesos.length) {
+    linhas.push('Cubagem da transportadora: não está salva neste lote — reimporte o XML do CT-e pra ler os m³ e o peso cubado.');
+  } else {
+    linhas.push('Cubagem da transportadora: o CT-e não informa m³ nem peso cubado.');
+  }
+  if (r.pesoCubadoInfo && r.pesoCubadoInfo.volumeTotalM3 != null && !r.pesoCubadoInfo.semCubagem) {
+    const ic = r.pesoCubadoInfo;
+    linhas.push(`Nossa cubagem (produtos da NF-e): ${fmtNum(ic.volumeTotalM3, 3)} m³ × fator ${fmtNum(ic.fatorCubagem)} = ${fmtNum(ic.pesoCubado)} kg cubado.`);
+  }
   const temCubXml = cte.pesoCubadoXml != null && cte.pesoCubadoXml > 0;
   const pesoTransp = cte.pesoBC ?? (temCubXml || cte.pesoReal != null ? Math.max(cte.pesoReal || 0, cte.pesoCubadoXml || 0) : null);
   if (pesoTransp != null) {
