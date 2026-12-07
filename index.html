@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-01-analises-paginas';
+const APP_VERSION = '2026-12-07-tda-antes-do-adicional';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2248,11 +2248,16 @@ function calcularParceiro(cte, parceiro, abrangenciaIndex, enderecoConsulta = nu
   const ctx = { vCarga: cte.vCarga || 0, peso, tarifaRow, abrangenciaRow: abrRow, subtotalAtual: fretePeso || 0 };
   const componentes = [{ nome: 'FRETE PESO', valor: fretePeso, aplicavel: true, tipo: 'faixa_peso', explicacao: fretePesoInfo.explicacao }];
 
-  for (const regra of (parceiro.regrasAdicionais || [])) {
+  // Percentual sobre o subtotal (adicional de frete, TAC…) é sempre calculado POR ÚLTIMO, já
+  // com todas as taxas fixas E a TDA somadas — é assim que as transportadoras cobram
+  // (ex: ARLETE 4,5% sobre 66,93 + TDA 30,00 = 4,36; antes saía 3,01 sem a TDA)
+  const aplicarRegra = (regra) => {
     const r = calcRegraAdicional(regra, ctx);
     componentes.push({ nome: regra.nome, valor: r.valor, aplicavel: r.aplicavel, manual: !!r.manual, tipo: regra.tipo, explicacao: r.explicacao });
     if (r.aplicavel && typeof r.valor === 'number') ctx.subtotalAtual += r.valor;
-  }
+  };
+  const regrasTodas = parceiro.regrasAdicionais || [];
+  regrasTodas.filter(rg => rg.tipo !== 'percentual_sobre_subtotal').forEach(aplicarRegra);
 
   // TDA automática: a abrangência do parceiro já traz o valor da TDA por faixa de CEP. Se
   // o parceiro não tem uma regra de TDA cadastrada em "Taxas e regras adicionais", usa o
@@ -2273,6 +2278,7 @@ function calcularParceiro(cte, parceiro, abrangenciaIndex, enderecoConsulta = nu
       componentes.push({ nome: 'TDA', valor: 0, aplicavel: true, manual: false, tipo: 'lista_abrangencia', explicacao: `TDA da abrangência: ${onde} NÃO tem TDA na tabela → o esperado é R$ 0,00.` });
     }
   }
+  regrasTodas.filter(rg => rg.tipo === 'percentual_sobre_subtotal').forEach(aplicarRegra);
 
   const manualPendente = componentes.some(c => c.manual);
   const subtotalCalculado = componentes.reduce((acc, c) => acc + (c.aplicavel && typeof c.valor === 'number' ? c.valor : 0), 0);
@@ -4736,6 +4742,16 @@ function encontrarComponenteCobrado(cte, nomeRegra) {
   const alvo = normalizaNomeComponente(nomeRegra);
   if (!alvo || !cte.comps) return { valor: undefined, nomeXml: null, tipo: null };
   if (cte.comps[alvo] !== undefined) return { valor: cte.comps[alvo], nomeXml: nomeRegra, tipo: 'exato' };
+  // nome da regra como PALAVRA dentro do nome do XML: soma todos os componentes que trazem
+  // essa palavra (ex: TDA = "TDA COLETA" + "TDA ENTREGA" — TDA é TDA, com ou sem complemento)
+  const reAlvo = new RegExp('(^|[^A-Z0-9])' + alvo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^A-Z0-9])');
+  const porPalavra = (cte.compsBrutos || []).filter(c => reAlvo.test(normalizaNomeComponente(c.nome)));
+  if (porPalavra.length) {
+    const comValor = porPalavra.filter(c => (c.valor || 0) !== 0);
+    const usados = comValor.length ? comValor : porPalavra;
+    return { valor: clamp2(usados.reduce((a, c) => a + (c.valor || 0), 0)), nomeXml: usados.map(c => c.nome).join(' + '),
+      nomesXml: porPalavra.map(c => c.nome), tipo: 'aproximado' };
+  }
   for (const c of (cte.compsBrutos || [])) {
     const nx = normalizaNomeComponente(c.nome);
     if (nx.includes(alvo) || alvo.includes(nx)) {
@@ -4762,7 +4778,7 @@ function calcularReconciliacaoXml(r) {
   const nomesCasados = new Set();
   r.calc.componentes.forEach(c => {
     const achado = encontrarComponenteCobrado(r.cte, c.nome);
-    if (achado.valor !== undefined) nomesCasados.add(normalizaNomeComponente(achado.nomeXml));
+    if (achado.valor !== undefined) (achado.nomesXml || [achado.nomeXml]).forEach(nm => nomesCasados.add(normalizaNomeComponente(nm)));
   });
   let residuais = (r.cte.compsBrutos || []).filter(c => !nomesCasados.has(normalizaNomeComponente(c.nome)));
 
