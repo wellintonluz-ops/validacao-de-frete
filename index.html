@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-07-tooltip-cubagem-cobrada-b';
+const APP_VERSION = '2026-12-07-historico-recalcular-varios';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -3572,10 +3572,13 @@ async function atualizarNfesDoLote() {
     : semNfDepois ? `${semNfDepois} CT-e(s) continuam sem NF-e: a nota não está salva no sistema ou o XML do CT-e não referencia nenhuma nota (reimporte o XML do CT-e pra completar).` : 'Todas as NF-es casadas.', semNfDepois < semNfAntes ? 'success' : 'warn');
 }
 
-async function recalcularLoteAtual() {
-  const v = STATE.ultimaValidacao;
-  if (!v || !v.resultados?.length) { toast('Nenhum lote aberto pra recalcular.', 'warn'); return; }
-  const btn = $('#btnRecalcular');
+async function recalcularLoteAtual(loteParam, opts = {}) {
+  // sem parâmetro (botão do lote aberto): recalcula o lote da tela. Com um lote: usado pelo
+  // "Recalcular selecionadas" do Histórico, sem mexer na tela nem mostrar aviso por lote.
+  const emLote = !!(loteParam && Array.isArray(loteParam.resultados));
+  const v = emLote ? loteParam : STATE.ultimaValidacao;
+  if (!v || !v.resultados?.length) { if (!opts.silencioso) toast('Nenhum lote aberto pra recalcular.', 'warn'); return { ok: false }; }
+  const btn = emLote ? null : $('#btnRecalcular');
   if (btn) { btn.disabled = true; btn.textContent = 'Recalculando…'; }
   try {
     const parceiros = await DataLayer.listParceiros().catch(() => STATE.parceiros);
@@ -3617,20 +3620,25 @@ async function recalcularLoteAtual() {
       if (produtosMap) recalcularComCubagem(v.resultados, produtosMap);
     }
 
-    renderResultadosValidacao();
+    if (!emLote) renderResultadosValidacao();
 
     const registro = montarRegistroHistorico(v.nomeArquivo, v);
     if (v.historicoId) {
-      await DataLayer.substituirValidacao(v.historicoId, registro).catch(e => { console.error(e); toast('Recalculado na tela, mas não consegui atualizar o Histórico. Detalhe no console (F12).', 'error'); });
+      if (emLote) await DataLayer.substituirValidacao(v.historicoId, registro);
+      else await DataLayer.substituirValidacao(v.historicoId, registro).catch(e => { console.error(e); toast('Recalculado na tela, mas não consegui atualizar o Histórico. Detalhe no console (F12).', 'error'); });
+      if (STATE._detalheCache) delete STATE._detalheCache[v.historicoId];
     }
     // (se ainda não foi salva, o recálculo fica só na tela até clicar em "Salvar validação")
     // (os CT-es em 'ctes' servem só pro bloqueio de duplicados — não precisam ser regravados
     //  a cada recálculo; o detalhe atualizado fica no Histórico. Economiza centenas de gravações.)
 
-    toast(`${recalculados} CT-e(s) recalculado(s) com o cadastro atual${semCadastro ? ` · ${semCadastro} sem parceiro cadastrado (mantidos como estavam)` : ''}.`, 'success');
+    if (!opts.silencioso) toast(`${recalculados} CT-e(s) recalculado(s) com o cadastro atual${semCadastro ? ` · ${semCadastro} sem parceiro cadastrado (mantidos como estavam)` : ''}.`, 'success');
+    return { ok: true, recalculados, semCadastro };
   } catch (e) {
     console.error(e);
-    toast('Erro ao recalcular o lote. Detalhe no console (F12).', 'error');
+    if (!opts.silencioso) toast('Erro ao recalcular o lote. Detalhe no console (F12).', 'error');
+    if (emLote) throw e;
+    return { ok: false };
   } finally {
     const b = $('#btnRecalcular');
     if (b) { b.disabled = false; b.textContent = 'Recalcular com cadastro atual'; }
@@ -4450,7 +4458,7 @@ function renderResultadosValidacao() {
   const btnLimpar = $('#btnLimparFiltrosRes');
   if (btnLimpar) btnLimpar.addEventListener('click', () => { STATE._filtrosRes = {}; renderResultadosValidacao(); });
 
-  $('#btnRecalcular').addEventListener('click', recalcularLoteAtual);
+  $('#btnRecalcular').addEventListener('click', () => recalcularLoteAtual());
   const btnCopiarNfs = $('#btnCopiarNfsSemObs');
   if (btnCopiarNfs) btnCopiarNfs.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText((STATE._nfsSemObs || []).join('\n')); toast(`${(STATE._nfsSemObs || []).length} número(s) de NF copiado(s).`, 'success'); }
@@ -6941,6 +6949,49 @@ async function abrirHistoricoDetalhe(indice) {
   setTimeout(() => renderResultadosValidacao(), 0);
 }
 
+
+// Recalcula várias faturas do Histórico de uma vez (uma por vez, em sequência): carrega o
+// detalhe de cada lote, refaz o cálculo com o cadastro atual + NF-es salvas e regrava.
+async function recalcularFaturasSelecionadas() {
+  const ids = Array.from(STATE._histSel || []);
+  if (!ids.length || STATE._recalcHistRodando) return;
+  STATE._recalcHistRodando = true;
+  const prog = (t) => { const el = $('#progRecalcHist'); if (el) el.textContent = t; };
+  const btn = $('#btnRecalcSelHist'); if (btn) { btn.disabled = true; btn.textContent = 'Recalculando…'; }
+  let ok = 0, ctes = 0; const falhas = [];
+  try {
+    const parceiros = await DataLayer.listParceiros().catch(() => null);
+    if (parceiros?.length) STATE.parceiros = parceiros;
+    for (let i = 0; i < ids.length; i++) {
+      const h = (STATE.historico || []).find(x => x.id === ids[i]);
+      const nome = h ? (h.numeroFatura ? `fatura ${h.numeroFatura}` : (h.nomeArquivo || h.id)) : ids[i];
+      prog(`Recalculando ${i + 1} de ${ids.length}: ${nome}…`);
+      try {
+        if (!h) throw new Error('lote não encontrado');
+        const d = await DataLayer.carregarDetalheHistorico(h);
+        if (!d || !Array.isArray(d.resultados) || !d.resultados.length) throw new Error('sem detalhe');
+        const v = {
+          historicoId: h.id, nomeArquivo: d.nomeArquivo || h.nomeArquivo, numeroFatura: d.numeroFatura || h.numeroFatura || null,
+          vencimentoFatura: d.vencimentoFatura || h.vencimentoFatura || null, duplicadosIgnorados: (d.resumo || h.resumo || {}).duplicadosIgnorados || 0,
+          resultados: d.resultados, semParceiro: d.semParceiro || [], outrosFluxos: d.outrosFluxos || [], reentregas: d.reentregas || [],
+        };
+        const res = await recalcularLoteAtual(v, { silencioso: true });
+        if (!res || !res.ok) throw new Error('falhou');
+        ok++; ctes += res.recalculados || 0;
+        // se esse lote está aberto na tela, passa a mostrar a versão recalculada
+        if (STATE.ultimaValidacao && STATE.ultimaValidacao.historicoId === h.id) STATE.ultimaValidacao = { ...v, _resumoGravado: STATE.ultimaValidacao._resumoGravado };
+      } catch (e) { console.error('[recalcular fatura]', nome, e); falhas.push(nome); }
+    }
+  } finally {
+    STATE._recalcHistRodando = false;
+    STATE._histSel = new Set(falhas.length ? ids.filter(id => { const h = (STATE.historico || []).find(x => x.id === id); return h && falhas.includes(h.numeroFatura ? `fatura ${h.numeroFatura}` : (h.nomeArquivo || h.id)); }) : []);
+    toast(`${ok} fatura(s) recalculada(s) (${ctes} CT-e(s))${falhas.length ? ` · não consegui recalcular: ${falhas.join(', ')} (continuam selecionadas)` : ''}.`, falhas.length ? 'warn' : 'success');
+    const novo = await DataLayer.listHistoricoTodos(true).catch(() => null);
+    if (novo) STATE.historico = novo;
+    if ($('#historicoLista')) desenharHistorico();
+  }
+}
+
 const HIST_POR_PAGINA = 20;
 // transportadoras do lote; lotes gravados antes da correção (só reentregas) tiram da quebra por mês
 function parceirosDoLote(h) {
@@ -6992,7 +7043,18 @@ function desenharHistorico() {
     </div>`;
   };
 
+  const selH = STATE._histSel = STATE._histSel || new Set();
+  const selecionaveis = daPagina.filter(h => h.detalheDisponivel && (Array.isArray(h.resultados) || h.detalheEmPartes > 0));
+  const barraSelHist = `
+    <div class="mb-3 bg-white rounded-2xl border border-ink-100 px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+      <span class="text-ink-500"><strong id="qtdSelHist" class="text-ink-800">${selH.size}</strong> fatura(s) selecionada(s)</span>
+      <button id="btnRecalcSelHist" ${selH.size ? '' : 'disabled'} class="bg-ink-900 hover:bg-ink-800 disabled:opacity-40 text-white font-medium rounded-lg px-3 py-1.5">Recalcular selecionadas</button>
+      <button id="btnLimparSelHist" class="text-ink-500 hover:text-ink-700">Limpar seleção</button>
+      <span id="progRecalcHist" class="text-ink-500"></span>
+      <span class="ml-auto text-ink-400">Recalcula com o cadastro atual dos parceiros e as NF-es salvas, e atualiza o Histórico. A seleção continua ao trocar de página.</span>
+    </div>`;
   lista.innerHTML = `
+    ${barraSelHist}
     <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
       <input id="histBusca" value="${escapeHtml(STATE._histBusca || '')}" placeholder="Buscar fatura, arquivo, transportadora…" class="w-80 border border-ink-200 rounded-lg px-3 py-2 text-sm">
       <div class="flex items-center gap-4">
@@ -7005,6 +7067,7 @@ function desenharHistorico() {
       <table class="w-full text-sm">
         <thead>
           <tr class="bg-ink-50 text-ink-500 text-[11px] uppercase tracking-wide">
+            <th class="pl-5 pr-1 py-3"><input type="checkbox" id="chkTodosHist" class="w-4 h-4 rounded border-ink-300 cursor-pointer" title="Marcar/desmarcar as faturas desta página" ${selecionaveis.length && selecionaveis.every(h => selH.has(h.id)) ? 'checked' : ''}></th>
             <th class="text-left font-semibold px-5 py-3">Data</th>
             <th class="text-left font-semibold px-5 py-3">Fatura</th>
             <th class="text-left font-semibold px-5 py-3">Vencimento</th>
@@ -7027,6 +7090,7 @@ function desenharHistorico() {
             const faturadoPositivo = temFaturado && fatCalc >= 0;
             return `
             <tr class="${temDetalhe ? 'hover:bg-brand-50/60 cursor-pointer' : 'opacity-60'}" ${temDetalhe ? `onclick="abrirHistoricoDetalhe(${i})"` : `title="Detalhe linha a linha não disponível pra este lote — exporte o Excel na época ou rode a validação de novo com o mesmo .zip"`}>
+              <td class="pl-5 pr-1 py-3" onclick="event.stopPropagation()">${temDetalhe ? `<input type="checkbox" class="chk-hist w-4 h-4 rounded border-ink-300 cursor-pointer" data-id="${escapeHtml(h.id)}" ${selH.has(h.id) ? 'checked' : ''}>` : ''}</td>
               <td class="px-5 py-3 text-ink-500 text-xs">${fmtDate(h.criadoEm)}</td>
               <td class="px-5 py-3 text-ink-800 font-semibold num">${escapeHtml(h.numeroFatura||'—')}</td>
               <td class="px-5 py-3 text-ink-600 text-xs num">${h.vencimentoFatura ? fmtDataCurtaISO(h.vencimentoFatura) : '—'}</td>
@@ -7045,6 +7109,17 @@ function desenharHistorico() {
     ${totalPaginas > 1 ? `<div class="mt-3 flex justify-end">${botoesPaginas()}</div>` : ''}`}
     <p class="text-xs text-ink-300 mt-3">Clique num lote pra reabrir a comparação linha a linha (como na aba Validar Fretes). Lotes muito grandes ou salvos antes dessa função ficam só com o resumo — nesse caso, exporte o Excel na hora ou rode a validação de novo com o mesmo .zip. Os arquivos .zip originais não ficam armazenados no site.</p>
   `;
+  const atualizarSelHist = () => {
+    const q = $('#qtdSelHist'); if (q) q.textContent = selH.size;
+    const b = $('#btnRecalcSelHist'); if (b && !STATE._recalcHistRodando) b.disabled = selH.size === 0;
+    const t = $('#chkTodosHist'); const chks = $$('.chk-hist'); if (t) t.checked = chks.length > 0 && chks.every(c => c.checked);
+  };
+  $$('.chk-hist').forEach(c => c.addEventListener('change', () => { if (c.checked) selH.add(c.dataset.id); else selH.delete(c.dataset.id); atualizarSelHist(); }));
+  const chkTodos = $('#chkTodosHist');
+  if (chkTodos) chkTodos.addEventListener('change', () => { $$('.chk-hist').forEach(c => { c.checked = chkTodos.checked; if (chkTodos.checked) selH.add(c.dataset.id); else selH.delete(c.dataset.id); }); atualizarSelHist(); });
+  const btnLimp = $('#btnLimparSelHist'); if (btnLimp) btnLimp.addEventListener('click', () => { selH.clear(); $$('.chk-hist').forEach(c => { c.checked = false; }); atualizarSelHist(); });
+  const btnRec = $('#btnRecalcSelHist'); if (btnRec) btnRec.addEventListener('click', recalcularFaturasSelecionadas);
+  if (STATE._recalcHistRodando && btnRec) { btnRec.disabled = true; btnRec.textContent = 'Recalculando…'; }
   $$('[data-hist-pag]').forEach(b => b.addEventListener('click', () => { STATE._histPagina = parseInt(b.dataset.histPag, 10); desenharHistorico(); $('#historicoContent').scrollIntoView({ block: 'start' }); }));
   const inp = $('#histBusca');
   if (inp) {
