@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-07-tda-antes-do-adicional';
+const APP_VERSION = '2026-12-07-cte-complementar-nfe';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1282,6 +1282,11 @@ function parseCteXml(xmlString, fileName) {
     chave: idAttr.replace('CTe', ''),
     nCT: xmlText(ide, 'nCT'),
     serie: xmlText(ide, 'serie'),
+    // CT-e complementar (tpCTe 1): cobra um valor a mais sobre outro CT-e e não traz NF-e,
+    // peso nem valor de carga — a nota está no CT-e original (infCteComp/chCTe)
+    tpCTe: xmlText(ide, 'tpCTe'),
+    ctesComplementados: Array.from(infCte.getElementsByTagName('infCteComp'))
+      .map(n => xmlText(n, 'chCTe') || xmlText(n, 'chave')).filter(c => c && c.length === 44),
     dhEmi: xmlText(ide, 'dhEmi'),
     UFIni: xmlText(ide, 'UFIni'),
     xMunIni: xmlText(ide, 'xMunIni'),
@@ -3311,7 +3316,7 @@ async function processarArquivosTickets(arquivos, progressBoxId) {
 async function completarPesosCtesSalvos(ctes) {
   if (OFFLINE_MODE) return null;
   const porChave = {};
-  (ctes || []).forEach(c => { if (c.chave && (c.pesoReal != null || c.pesoBC != null)) porChave[c.chave] = c; });
+  (ctes || []).forEach(c => { if (c.chave && (c.pesoReal != null || c.pesoBC != null || (c.ctesComplementados || []).length)) porChave[c.chave] = c; });
   const chaves = Object.keys(porChave);
   if (!chaves.length) return null;
   const lotesChaves = {};
@@ -3332,9 +3337,14 @@ async function completarPesosCtesSalvos(ctes) {
     ['resultados', 'outrosFluxos', 'reentregas'].forEach(campo => (d[campo] || []).forEach(x => {
       const c = x && x.cte; const novo = c && porChave[c.chave];
       if (!novo) return;
+      // CT-e complementar salvo antes da leitura do infCteComp: guarda a referência ao original
+      if ((novo.ctesComplementados || []).length && !(c.ctesComplementados || []).length) {
+        c.tpCTe = novo.tpCTe ?? null; c.ctesComplementados = novo.ctesComplementados; mudou++;
+      }
       const semPeso = !(c.pesoReal > 0) && !(c.pesoBC > 0);
       const realDaNota = c.pesoRealFonte === 'nfe';
       if (!semPeso && !realDaNota) return;
+      if (novo.pesoReal == null && novo.pesoBC == null) return;
       if (novo.pesoReal != null) { c.pesoReal = novo.pesoReal; c.pesoRealFonte = null; }
       if (novo.pesoBC != null) c.pesoBC = novo.pesoBC;
       if (novo.pesoCubadoXml != null) c.pesoCubadoXml = novo.pesoCubadoXml;
@@ -3349,7 +3359,7 @@ async function completarPesosCtesSalvos(ctes) {
     const v = STATE.ultimaValidacao;
     if (v && v.historicoId === idLote) ['resultados', 'outrosFluxos', 'reentregas'].forEach(campo => (v[campo] || []).forEach(x => {
       const nv = (d[campo] || []).find(y => y.cte && x.cte && y.cte.chave === x.cte.chave);
-      if (nv) Object.assign(x.cte, { pesoReal: nv.cte.pesoReal, pesoBC: nv.cte.pesoBC, pesoRealFonte: nv.cte.pesoRealFonte, pesoCubadoXml: nv.cte.pesoCubadoXml, pesosXml: nv.cte.pesosXml });
+      if (nv) Object.assign(x.cte, { tpCTe: nv.cte.tpCTe ?? null, ctesComplementados: nv.cte.ctesComplementados || null, pesoReal: nv.cte.pesoReal, pesoBC: nv.cte.pesoBC, pesoRealFonte: nv.cte.pesoRealFonte, pesoCubadoXml: nv.cte.pesoCubadoXml, pesosXml: nv.cte.pesosXml });
     }));
   }
   return totalCtes ? { ctes: totalCtes, lotes: nomes } : null;
@@ -3368,6 +3378,7 @@ function trimResultadoParaHistorico(r) {
       pICMS: r.cte.pICMS, vICMS: r.cte.vICMS,
       comps: r.cte.comps, compsBrutos: r.cte.compsBrutos,
       notasFiscais: r.cte.notasFiscais,
+      tpCTe: r.cte.tpCTe ?? null, ctesComplementados: r.cte.ctesComplementados || null, notasHerdadasDe: r.cte.notasHerdadasDe || null,
     },
     parceiro: { id: r.parceiro.id, nome: r.parceiro.nome },
     calc: {
@@ -3500,6 +3511,59 @@ async function atualizarResumoDoLoteNoHistorico() {
   }
 }
 
+
+// CT-e complementar não traz a NF-e: herda as notas do CT-e original (que ele complementa).
+// Procura o original primeiro no próprio lote e, se não estiver, nos lotes já salvos.
+async function herdarNotasDeComplementares(listas) {
+  const todos = listas.flat().filter(r => r && r.cte);
+  const alvo = todos.filter(r => !(r.cte.notasFiscais || []).length && (r.cte.ctesComplementados || []).length);
+  if (!alvo.length) return 0;
+  const porChave = {};
+  todos.forEach(r => { if (r.cte.chave && (r.cte.notasFiscais || []).length) porChave[r.cte.chave] = r.cte; });
+  const faltam = Array.from(new Set(alvo.flatMap(r => r.cte.ctesComplementados).filter(c => !porChave[c])));
+  if (faltam.length && !OFFLINE_MODE) {
+    const lotes = new Set();
+    for (let i = 0; i < faltam.length; i += 30) {
+      const snap = await db.collection('registroChaves').where('chaves', 'array-contains-any', faltam.slice(i, i + 30)).get().catch(() => null);
+      if (snap) snap.docs.forEach(d => lotes.add(d.id));
+    }
+    if (lotes.size) {
+      const lista = await DataLayer.listHistoricoTodos().catch(() => []);
+      for (const id of lotes) {
+        const h = lista.find(x => x.id === id);
+        if (!h) continue;
+        const d = await DataLayer.carregarDetalheHistorico(h).catch(() => null);
+        if (!d) continue;
+        ['resultados', 'outrosFluxos', 'reentregas'].forEach(k => (d[k] || []).forEach(x => {
+          if (x && x.cte && x.cte.chave && (x.cte.notasFiscais || []).length && !porChave[x.cte.chave]) porChave[x.cte.chave] = x.cte;
+        }));
+      }
+    }
+  }
+  let herdados = 0;
+  alvo.forEach(r => {
+    const orig = r.cte.ctesComplementados.map(c => porChave[c]).find(Boolean);
+    if (!orig) return;
+    r.cte.notasFiscais = orig.notasFiscais.map(n => ({ ...n }));
+    r.cte.notasHerdadasDe = orig.nCT || orig.chave;
+    herdados++;
+  });
+  return herdados;
+}
+
+// botão "Atualizar NF-es": refaz a busca das notas já salvas no Firestore (e a herança das
+// notas dos CT-es complementares) e recalcula o lote — é o mesmo passo do "Recalcular"
+async function atualizarNfesDoLote() {
+  document.querySelectorAll('[data-detalhe-cte]').forEach(m => m.remove());
+  const v = STATE.ultimaValidacao;
+  if (!v) return;
+  const semNfAntes = (v.resultados || []).filter(r => r.valorFreteCliente == null).length;
+  await recalcularLoteAtual();
+  const semNfDepois = ((STATE.ultimaValidacao || {}).resultados || []).filter(r => r.valorFreteCliente == null).length;
+  toast(semNfDepois < semNfAntes ? `${semNfAntes - semNfDepois} CT-e(s) passaram a ter a NF-e casada. ${semNfDepois ? semNfDepois + ' ainda sem NF-e — a nota não está salva no sistema (suba o XML/planilha da NF-e) ou o CT-e não referencia nenhuma nota.' : ''}`
+    : semNfDepois ? `${semNfDepois} CT-e(s) continuam sem NF-e: a nota não está salva no sistema ou o XML do CT-e não referencia nenhuma nota (reimporte o XML do CT-e pra completar).` : 'Todas as NF-es casadas.', semNfDepois < semNfAntes ? 'success' : 'warn');
+}
+
 async function recalcularLoteAtual() {
   const v = STATE.ultimaValidacao;
   if (!v || !v.resultados?.length) { toast('Nenhum lote aberto pra recalcular.', 'warn'); return; }
@@ -3532,6 +3596,8 @@ async function recalcularLoteAtual() {
       recalculados++;
     });
 
+    // CT-e complementar: herda a NF-e do CT-e original
+    await herdarNotasDeComplementares([v.resultados, v.outrosFluxos || [], v.reentregas || []]).catch(e => console.warn('[complementar]', e));
     // casa de novo com as NF-es salvas (inclusive as importadas depois) e refaz a cubagem
     const chaves = v.resultados.flatMap(r => (r.cte.notasFiscais || []).map(n => n.chave));
     const nfes = await DataLayer.listNfesPorChaves(chaves).catch(() => []);
@@ -3827,7 +3893,7 @@ async function processarZip(entrada) {
       toast(`${ctesDuplicados.length} CT-e(s) ignorado(s) por já terem sido importados antes (mesma chave de acesso) — mantido só o registro original.`, 'warn');
       // CT-es salvos por versões antigas que não liam o peso do XML: completa só o peso no lote original
       completarPesosCtesSalvos(ctesDuplicados).then(res => {
-        if (res && res.ctes) toast(`Peso completado em ${res.ctes} CT-e(s) já salvo(s) (lote: ${res.lotes.join(', ')}). Abra o lote no Histórico e clique em "Recalcular" pra refazer o cálculo com o peso certo.`, 'success');
+        if (res && res.ctes) toast(`Dados completados em ${res.ctes} CT-e(s) já salvo(s) (peso / CT-e complementar — lote: ${res.lotes.join(', ')}). Abra o lote no Histórico e clique em "Atualizar NF-es" (ou "Recalcular") pra refazer o cálculo.`, 'success');
       }).catch(e => console.error('[completar pesos]', e));
     }
     if (ctes.length === 0) {
@@ -3845,6 +3911,7 @@ async function processarZip(entrada) {
     // pessoa da equipe) — só precisa subir o .zip de NF-e manualmente pra notas que ainda
     // nunca passaram pelo site
     $('#progressLabel').textContent = 'Casando com notas fiscais já salvas…';
+    await herdarNotasDeComplementares([resultados, outrosFluxos || [], reentregas || []]).catch(e => console.warn('[complementar]', e));
     const chavesNfeReferenciadas = resultados.flatMap(r => (r.cte.notasFiscais || []).map(n => n.chave));
     const nfesJaSalvas = await DataLayer.listNfesPorChaves(chavesNfeReferenciadas).catch(() => []);
     let resumoMatchAutomatico = null;
@@ -4292,6 +4359,7 @@ function renderResultadosValidacao() {
         <input type="file" id="folderNFeRes" webkitdirectory directory multiple class="hidden">
         <button id="btnImportarNFePasta" class="text-sm font-medium text-ink-600 hover:text-ink-800">(pasta)</button>
         <button id="btnRecalcular" title="Refaz o cálculo deste lote com o cadastro atual dos parceiros (tabelas, taxas, abrangência) e atualiza o Histórico — sem precisar subir os XMLs de novo" class="text-sm font-medium text-ink-600 hover:text-ink-800">Recalcular com cadastro atual</button>
+        <button onclick="atualizarNfesDoLote()" title="Busca de novo as notas fiscais já salvas no sistema e casa com os CT-es deste lote (inclusive CT-e complementar, que herda a NF-e do CT-e original) — sem precisar subir os XMLs de novo" class="text-sm font-medium text-ink-600 hover:text-ink-800">Atualizar NF-es</button>
         <button id="btnExportar" class="text-sm font-medium text-brand-600 hover:text-brand-700 flex items-center gap-1.5">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H8a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           Exportar Excel
@@ -5339,7 +5407,7 @@ function abrirDetalheCte(idx) {
   const notasFiscais = r.cte.notasFiscais || [];
   const nfsTxt = notasFiscais.length
     ? notasFiscais.map(n => `NF-e nº <strong>${n.numero}</strong>`).join(', ')
-    : 'nenhuma NF-e vinculada encontrada no XML';
+    : ((r.cte.ctesComplementados || []).length || r.cte.tpCTe === '1' ? '<strong class="text-amber-700">CT-e complementar</strong> — a NF-e fica no CT-e original' : 'nenhuma NF-e vinculada encontrada no XML');
   const emissaoTxt = r.cte.dhEmi ? ` · emitido em <strong>${fmtDia(r.cte.dhEmi)}</strong>` : '';
   const canalTxt = (ehReposicao(r) ? ` · <span class="font-semibold text-amber-700" title="${escapeHtml(r.obsFluxo || '')}">REPOSIÇÃO (prejuízo total)</span>` : '') + (r.canal ? ` · canal <strong>${escapeHtml(r.canal)}</strong>${r.pedido ? ` · pedido ${escapeHtml(r.pedido)}` : ''}` : '');
 
@@ -5348,7 +5416,8 @@ function abrirDetalheCte(idx) {
     const lista = r.nfesVinculadas || [];
     if (lista.length > 1 || (r.qtdNotasCte > 1 && lista.length)) partes.push(`Notas do cliente casadas (${lista.length} de ${r.qtdNotasCte || lista.length}): ${lista.map(n => `NF ${escapeHtml(n.nNF || '')} ${fmtBRL(n.frete)} (${n.fonte === 'planilha' ? 'planilha' : 'XML'})`).join(' + ')} = <strong>${fmtBRL(lista.reduce((a, n) => a + (n.frete || 0), 0))}</strong>${r.qtdNotasCte > lista.length ? ` <span class="text-amber-700 font-semibold">— faltam ${r.qtdNotasCte - lista.length} nota(s) sem frete do cliente (importe o XML ou a planilha)</span>` : ''}`);
     else if (r.nfeVinculada) partes.push(`Nota do cliente casada: NF ${escapeHtml(r.nfeVinculada.nNF || '')} (${r.nfeVinculada.fonte === 'planilha' ? 'planilha Excel' : 'XML da NF-e'})`);
-    else partes.push('Nenhuma nota do cliente (XML ou planilha) casada com este CT-e ainda');
+    else partes.push(`Nenhuma nota do cliente (XML ou planilha) casada com este CT-e ainda <button onclick="atualizarNfesDoLote()" class="ml-1 text-brand-600 hover:text-brand-700 font-semibold underline">Atualizar NF-e</button>`);
+    if (r.cte.notasHerdadasDe) partes.unshift(`<strong class="text-ink-600">CT-e complementar</strong> do CT-e ${escapeHtml(String(r.cte.notasHerdadasDe))} — NF-e herdada dele`);
     partes.push(r.reposicao ? `<strong class="text-amber-700">REPOSIÇÃO</strong> — ${escapeHtml(r.obsFluxo || 'FLUXO')}` : '"FLUXO"/"REPOSIÇÃO" não encontrado nas observações da nota/CT-e');
     const tks = (r.ticketsCustas || []).filter(ticketTemCustas).map(t => `<div class="mt-1 text-violet-800">🎫 <strong>Custas transportadora</strong> — NF ${escapeHtml(t.nf)}: ${escapeHtml(t.custas || '—')} · ${escapeHtml(t.tipo || '—')} · ${escapeHtml(t.motivo || '—')} · status ${escapeHtml(t.status || '—')}${t.abertoEm ? ' · aberto em ' + escapeHtml(t.abertoEm.replace('T', ' ')) : ''}${t.nfCompra?.length ? ' · NF de compra ' + escapeHtml(t.nfCompra.join(', ')) : ''}</div>`).join('');
     return `<div class="mt-1.5 text-[11px] text-ink-400 bg-ink-50 border border-ink-200 rounded-lg px-2.5 py-1.5">${partes.join(' · ')}${tks}</div>`;
