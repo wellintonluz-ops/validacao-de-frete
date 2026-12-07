@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-07-tooltip-peso-cobrado';
+const APP_VERSION = '2026-12-07-tooltip-peso-cobrado-b';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -5335,15 +5335,22 @@ function explicacaoCobradoFretePeso(r, valorCobrado) {
   const cte = r.cte || {};
   const linhas = [`Cobrado pela transportadora: ${fmtBRL(valorCobrado)}.`];
   const pesos = (cte.pesosXml || []).filter(p => p && p.val != null);
-  const partes = pesos.length
+  const realDaNota = cte.pesoRealFonte === 'nfe';
+  if (!pesos.length && realDaNota && cte.pesoBC == null) {
+    // CT-e salvo sem peso: o peso real veio do peso bruto da NF-e, não da transportadora
+    linhas.push(`O CT-e (como está salvo) não traz o peso que a transportadora declarou — reimporte o XML do CT-e pra ler os pesos dele.`);
+    linhas.push(`Peso bruto da NF-e: ${fmtNum(cte.pesoReal)} kg${cte.m3 > 0 ? ` · volume ${fmtNum(cte.m3, 3)} m³` : ''}.`);
+  }
+  const partes = (!pesos.length && realDaNota) ? [] : pesos.length
     ? pesos.map(p => `${p.tp || 'PESO'} ${fmtNum(p.val)} kg`)
     : [cte.pesoReal != null ? `peso real ${fmtNum(cte.pesoReal)} kg` : null, cte.pesoBC != null ? `peso base de cálculo ${fmtNum(cte.pesoBC)} kg` : null].filter(Boolean);
   if (cte.m3 > 0) partes.push(`volume ${fmtNum(cte.m3, 3)} m³`);
-  linhas.push(partes.length ? `Declarado no CT-e: ${partes.join(' · ')}.` : 'O XML do CT-e não trouxe peso.');
+  if (partes.length) linhas.push(`Declarado no CT-e: ${partes.join(' · ')}.`);
+  else if (!realDaNota) linhas.push('O XML do CT-e não trouxe peso.');
   const temCubXml = cte.pesoCubadoXml != null && cte.pesoCubadoXml > 0;
   const pesoTransp = cte.pesoBC ?? (temCubXml || cte.pesoReal != null ? Math.max(cte.pesoReal || 0, cte.pesoCubadoXml || 0) : null);
   if (pesoTransp != null) {
-    linhas.push(`Peso que a transportadora usou: ${fmtNum(pesoTransp)} kg${cte.pesoBC != null ? ' (peso base de cálculo do CT-e)' : ' (maior entre o peso real e o cubado do CT-e)'}${temCubXml && cte.pesoReal != null ? ` — ${cte.pesoCubadoXml > cte.pesoReal ? 'cobrou pelo CUBADO' : 'cobrou pelo peso REAL'}` : ''}.`);
+    if (!(realDaNota && !pesos.length && cte.pesoBC == null)) linhas.push(`Peso que a transportadora usou: ${fmtNum(pesoTransp)} kg${cte.pesoBC != null ? ' (peso base de cálculo do CT-e)' : ' (maior entre o peso real e o cubado do CT-e)'}${temCubXml && cte.pesoReal != null ? ` — ${cte.pesoCubadoXml > cte.pesoReal ? 'cobrou pelo CUBADO' : 'cobrou pelo peso REAL'}` : ''}.`);
     try {
       const cad = (STATE.parceiros || []).find(x => !x.rascunho && r.parceiro && x.id === r.parceiro.id);
       const p = parceiroCalculo(cad ? { ...r, parceiro: cad } : r);
@@ -5354,7 +5361,7 @@ function explicacaoCobradoFretePeso(r, valorCobrado) {
         const f = calcFaixaPeso(pesoTransp, tarifa, motor.faixasPeso || [], motor.baseExcedente || 'por_kg');
         if (f && typeof f.valor === 'number') {
           const dif = clamp2(valorCobrado - f.valor);
-          linhas.push(`Pela tabela negociada, com o peso da transportadora (${fmtNum(pesoTransp)} kg): ${fmtBRL(f.valor)}${Math.abs(dif) <= 0.05 ? ' → bate com o cobrado' : ` → cobrado ${fmtBRL(Math.abs(dif))} ${dif > 0 ? 'a mais' : 'a menos'}`}.`);
+          linhas.push(`Pela tabela negociada, com ${realDaNota && !pesos.length && cte.pesoBC == null ? 'o peso bruto da NF-e' : 'o peso da transportadora'} (${fmtNum(pesoTransp)} kg): ${fmtBRL(f.valor)}${Math.abs(dif) <= 0.05 ? ' → bate com o cobrado' : ` → cobrado ${fmtBRL(Math.abs(dif))} ${dif > 0 ? 'a mais' : 'a menos'}`}.`);
         }
       }
     } catch (e) { /* só informativo */ }
