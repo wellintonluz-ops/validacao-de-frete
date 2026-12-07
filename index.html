@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-07-tooltip-cubagem-cobrada';
+const APP_VERSION = '2026-12-07-tooltip-cubagem-cobrada-b';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -5375,7 +5375,12 @@ function explicacaoCobradoFretePeso(r, valorCobrado) {
   const temCubXml = cte.pesoCubadoXml != null && cte.pesoCubadoXml > 0;
   const pesoTransp = cte.pesoBC ?? (temCubXml || cte.pesoReal != null ? Math.max(cte.pesoReal || 0, cte.pesoCubadoXml || 0) : null);
   if (pesoTransp != null) {
-    if (!(realDaNota && !pesos.length && cte.pesoBC == null)) linhas.push(`Peso que a transportadora usou: ${fmtNum(pesoTransp)} kg${cte.pesoBC != null ? ' (peso base de cálculo do CT-e)' : ' (maior entre o peso real e o cubado do CT-e)'}${temCubXml && cte.pesoReal != null ? ` — ${cte.pesoCubadoXml > cte.pesoReal ? 'cobrou pelo CUBADO' : 'cobrou pelo peso REAL'}` : ''}.`);
+    if (!(realDaNota && !pesos.length && cte.pesoBC == null)) linhas.push(`Peso que a transportadora usou: ${fmtNum(pesoTransp)} kg${cte.pesoBC != null ? ' (peso base de cálculo do CT-e)' : ' (maior entre o peso real e o cubado do CT-e)'}${(() => {
+      if (!temCubXml || cte.pesoReal == null || Math.abs(cte.pesoCubadoXml - cte.pesoReal) < 0.01) return '';
+      if (Math.abs(pesoTransp - cte.pesoCubadoXml) < 0.01) return ' — cobrou pelo CUBADO';
+      if (Math.abs(pesoTransp - cte.pesoReal) < 0.01) return ' — cobrou pelo peso REAL';
+      return '';
+    })()}.`);
     try {
       const cad = (STATE.parceiros || []).find(x => !x.rascunho && r.parceiro && x.id === r.parceiro.id);
       const p = parceiroCalculo(cad ? { ...r, parceiro: cad } : r);
