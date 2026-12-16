@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-16-vincular-nf-manual';
+const APP_VERSION = '2026-12-16-marcar-reentrega';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -3444,7 +3444,7 @@ function trimSemParceiroParaHistorico(c) {
 // só o que as telas realmente usam pra exibir
 function trimForaFluxoParaHistorico(x) {
   return {
-    cte: { nCT: x.cte.nCT, chave: x.cte.chave || null, dhEmi: x.cte.dhEmi, destMun: x.cte.destMun, destUF: x.cte.destUF, xMunIni: x.cte.xMunIni, UFIni: x.cte.UFIni, xMunFim: x.cte.xMunFim, UFFim: x.cte.UFFim, vTPrest: x.cte.vTPrest, notasFiscais: x.cte.notasFiscais || [] },
+    cte: { notasFiscais: x.cte.notasFiscais || [], reentregaManual: !!x.cte.reentregaManual, nCT: x.cte.nCT, chave: x.cte.chave || null, dhEmi: x.cte.dhEmi, destMun: x.cte.destMun, destUF: x.cte.destUF, xMunIni: x.cte.xMunIni, UFIni: x.cte.UFIni, xMunFim: x.cte.xMunFim, UFFim: x.cte.UFFim, vTPrest: x.cte.vTPrest, notasFiscais: x.cte.notasFiscais || [] },
     parceiro: { id: x.parceiro.id, nome: x.parceiro.nome },
     canal: x.canal ?? null,
   };
@@ -5460,6 +5460,42 @@ async function vincularNfManual(idx) {
   if (novoIdx >= 0) abrirDetalheCte(novoIdx);
 }
 
+
+// CT-e de reentrega cujo XML não traz "REENTREGA" nas observações: o usuário marca na mão.
+// Sai da comparação com a tabela e vai pra Reentrega (prejuízo total = valor do CT-e), como
+// as reentregas identificadas automaticamente. Se tiver nº de NF no campo, vincula junto.
+async function marcarComoReentrega(idx) {
+  const v = STATE.ultimaValidacao;
+  const r = v && v.resultados[idx];
+  if (!r) return;
+  const inp = $('#inpNfManual');
+  const nums = inp ? inp.value.split(/[;,\s]+/).map(x => x.replace(/\D/g, '')).filter(Boolean) : [];
+  if (nums.length) {
+    const achadas = [];
+    for (const n of nums) {
+      const nfs = await DataLayer.buscarNfesPorNumero(n).catch(() => []);
+      if (nfs.length) achadas.push(nfs[0]);
+      else achadas.push({ nNF: n, chave: null });
+    }
+    r.cte.notasFiscais = achadas.map(n => ({ numero: parseInt(n.nNF, 10), chave: n.chave || null }));
+    r.cte.nfVinculadaManual = true;
+  }
+  r.cte.reentregaManual = true;
+  v.resultados.splice(idx, 1);
+  v.reentregas = v.reentregas || [];
+  v.reentregas.push({ cte: r.cte, parceiro: r.parceiro, canal: r.canal ?? null });
+  if (STATE._selecionados) STATE._selecionados.delete(r.cte.chave);
+  document.querySelectorAll('[data-detalhe-cte]').forEach(m => m.remove());
+  if (v.historicoId) {
+    try {
+      await DataLayer.substituirValidacao(v.historicoId, montarRegistroHistorico(v.nomeArquivo, v));
+      if (STATE._detalheCache) delete STATE._detalheCache[v.historicoId];
+    } catch (e) { console.error(e); toast('Marcado na tela, mas não consegui salvar no Histórico. Detalhe no console (F12).', 'error'); }
+  }
+  renderResultadosValidacao();
+  toast(`CT-e ${r.cte.nCT} marcado como reentrega${nums.length ? ` (NF ${nums.join(', ')})` : ''}${v.historicoId ? ' e salvo no Histórico' : ''}.`, 'success');
+}
+
 function abrirDetalheCte(idx) {
   const r = STATE.ultimaValidacao.resultados[idx];
   if (!r) return;
@@ -5557,7 +5593,8 @@ function abrirDetalheCte(idx) {
     if (r.cte.notasHerdadasDe) partes.unshift(`<strong class="text-ink-600">CT-e complementar</strong> do CT-e ${escapeHtml(String(r.cte.notasHerdadasDe))} — NF-e herdada dele`);
     partes.push(r.reposicao ? `<strong class="text-amber-700">REPOSIÇÃO</strong> — ${escapeHtml(r.obsFluxo || 'FLUXO')}` : '"FLUXO"/"REPOSIÇÃO" não encontrado nas observações da nota/CT-e');
     const tks = (r.ticketsCustas || []).filter(ticketTemCustas).map(t => `<div class="mt-1 text-violet-800">🎫 <strong>Custas transportadora</strong> — NF ${escapeHtml(t.nf)}: ${escapeHtml(t.custas || '—')} · ${escapeHtml(t.tipo || '—')} · ${escapeHtml(t.motivo || '—')} · status ${escapeHtml(t.status || '—')}${t.abertoEm ? ' · aberto em ' + escapeHtml(t.abertoEm.replace('T', ' ')) : ''}${t.nfCompra?.length ? ' · NF de compra ' + escapeHtml(t.nfCompra.join(', ')) : ''}</div>`).join('');
-    return `<div class="mt-1.5 text-[11px] text-ink-400 bg-ink-50 border border-ink-200 rounded-lg px-2.5 py-1.5">${partes.join(' · ')}${tks}</div>`;
+    const botaoReentrega = `<div class="mt-1.5">É reentrega e o XML não diz? <button onclick="marcarComoReentrega(${idx})" title="Move este CT-e pra Reentrega (prejuízo total). Se informar o nº da NF no campo de vincular, ela é vinculada junto." class="ml-1 bg-white border border-ink-300 hover:bg-ink-100 text-ink-700 rounded px-2 py-0.5 text-[11px] font-semibold">Marcar como reentrega</button></div>`;
+    return `<div class="mt-1.5 text-[11px] text-ink-400 bg-ink-50 border border-ink-200 rounded-lg px-2.5 py-1.5">${partes.join(' · ')}${tks}${botaoReentrega}</div>`;
   })();
   const avisoReconciliacao = reconciliacao.temPendencia ? `
     <div class="mt-3 text-xs px-3 py-2.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200">
