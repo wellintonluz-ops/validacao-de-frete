@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-16-cubagem-m3-cte';
+const APP_VERSION = '2026-12-16-filtros-multiplos';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2819,7 +2819,7 @@ function dadosIndicadores() {
   const regs = registrosFaturaDashboard();
   regs.forEach(g => {
     (g.parceirosLote && g.parceirosLote.length ? g.parceirosLote : [g.parceiro]).forEach(p => { if (!/^\(vários/.test(p)) parceiros.add(p); });
-    if (f.transp && g.parceiro !== f.transp) return;
+    if (fv(f.transp).length && !fv(f.transp).includes(g.parceiro)) return;
     const x = novo(g.mes);
     x.qtd += g.qtd; x.cobrado += g.cobrado; x.pagou += g.pagou;
     if (g.semVenc) x.aprox = true;
@@ -2827,7 +2827,7 @@ function dadosIndicadores() {
   // ressarcimentos e cobrança indevida em aberto (Análises), pelo vencimento da fatura do CT-e
   const ress = ressarcimentosTransportadora(null);
   const somaRess = (lista, campo) => lista.forEach(e => {
-    if (f.transp && e.parceiroNome !== f.transp) return;
+    if (fv(f.transp).length && !fv(f.transp).includes(e.parceiroNome)) return;
     novo(mesRessarcimento(e))[campo] += e.valor;
   });
   somaRess(ress.pagos, 'ressarcido'); somaRess(ress.abertos, 'aRecuperar');
@@ -2965,11 +2965,11 @@ function desenharIndicadores() {
 
     <div class="mb-6 bg-white rounded-2xl border border-ink-100 px-4 py-3 flex flex-wrap items-end gap-4 text-xs">
       <label class="text-ink-500">Transportadora
-        <select data-filtro-dash="transp" class="block mt-1 border border-ink-200 rounded-lg px-2 py-1.5 max-w-[260px]">${opt('', 'Todas', f.transp || '')}${parceiros.map(p => opt(p, p, f.transp)).join('')}</select>
+        <div class="mt-1">${multiSelectHtml('dash', 'transp', 'Todas', parceiros.map(p => ({ v: p, l: p })), f.transp, 'max-w-[260px]')}</div>
       </label>
       <label class="text-ink-500">De (mês)<input type="month" data-filtro-dash="de" value="${escapeHtml(f.de || '')}" class="block mt-1 border border-ink-200 rounded-lg px-2 py-1.5"></label>
       <label class="text-ink-500">Até (mês)<input type="month" data-filtro-dash="ate" value="${escapeHtml(f.ate || '')}" class="block mt-1 border border-ink-200 rounded-lg px-2 py-1.5"></label>
-      ${f.transp || f.de || f.ate ? '<button id="btnLimparDash" class="text-brand-600 hover:text-brand-700 font-medium self-center">Limpar filtros</button>' : ''}
+      ${fv(f.transp).length || f.de || f.ate ? '<button id="btnLimparDash" class="text-brand-600 hover:text-brand-700 font-medium self-center">Limpar filtros</button>' : ''}
     </div>
 
     ${!meses.length ? emptyState('Nada pra mostrar ainda', 'Salve lotes na aba Validar Fretes — eles aparecem aqui, mês a mês.') : `
@@ -3034,6 +3034,7 @@ function desenharIndicadores() {
     <p class="text-xs text-ink-300 mt-3">Faturado = soma do que o cliente pagou − soma do que a transportadora cobrou (mesma regra do Histórico: devolução, reposição, redespacho, uso e consumo e complemento de taxa entram só no cobrado). Ressarcido / A recuperar vêm da aba Análises (Erro da transportadora, diferença sem ICMS), pelo vencimento da fatura do CT-e.</p>
   `;
   $$('[data-filtro-dash]').forEach(i => i.addEventListener('change', () => { STATE._filtrosDash[i.dataset.filtroDash] = i.value; desenharIndicadores(); }));
+  MS_HANDLERS.dash = (campo, vals) => { STATE._filtrosDash[campo] = vals; desenharIndicadores(); };
   const lim = $('#btnLimparDash'); if (lim) lim.addEventListener('click', () => { STATE._filtrosDash = {}; desenharIndicadores(); });
   $('#btnAtualizarDash').addEventListener('click', renderIndicadores);
   $('#btnExportarDash').addEventListener('click', () => exportarIndicadoresXlsx(meses, tot));
@@ -3045,7 +3046,7 @@ function exportarIndicadoresXlsx(meses, tot) {
   const linhas = [['Mês', 'CT-es', 'Cobrado (R$)', 'Cliente pagou (R$)', 'Faturado (R$)', '% sobre cobrado', 'Ressarcido (R$)', 'Faturado após ressarcimentos (R$)', 'A recuperar (R$)']];
   meses.forEach(x => linhas.push([rotuloMes(x.mes) + (x.aprox ? ' *' : ''), x.qtd, x.cobrado, x.pagou, x.faturado, x.cobrado ? clamp2(x.faturado / x.cobrado * 100) : '', x.ressarcido, x.faturadoAposRess, x.aRecuperar]));
   linhas.push(['Total', tot.qtd || 0, tot.cobrado || 0, tot.pagou || 0, tot.faturado || 0, tot.cobrado ? clamp2(tot.faturado / tot.cobrado * 100) : '', tot.ressarcido || 0, tot.faturadoAposRess || 0, tot.aRecuperar || 0]);
-  linhas.push([]); linhas.push([`Transportadora: ${f.transp || 'todas'} · Período: ${f.de || 'início'} a ${f.ate || 'hoje'} · mês de vencimento da fatura`]);
+  linhas.push([]); linhas.push([`Transportadora: ${fTxt(f.transp, 'todas')} · Período: ${f.de || 'início'} a ${f.ate || 'hoje'} · mês de vencimento da fatura`]);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(linhas), 'Mês a mês');
   // cobrado por transportadora × mês (igual à tabela da tela)
@@ -3055,7 +3056,7 @@ function exportarIndicadoresXlsx(meses, tot) {
   lt.push(['Total', pt.linhas.reduce((a, l) => a + l.tot.qtd, 0), ...pt.meses.map(m => clamp2(pt.linhas.reduce((a, l) => a + ((l.meses[m] || {}).cobrado || 0), 0))), clamp2(pt.linhas.reduce((a, l) => a + l.tot.cobrado, 0))]);
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(lt), 'Cobrado por transportadora');
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-  downloadBlob(new Blob([out], { type: 'application/octet-stream' }), `Dashboard_Fretes${f.transp ? '_' + f.transp.split(' ')[0] : ''}.xlsx`);
+  downloadBlob(new Blob([out], { type: 'application/octet-stream' }), `Dashboard_Fretes${fv(f.transp).length === 1 ? '_' + fv(f.transp)[0].split(' ')[0] : ''}.xlsx`);
 }
 
 // lotes salvos antes do painel: lê o detalhe gravado e grava a quebra por mês (1 gravação por lote)
@@ -4270,15 +4271,50 @@ function difExibida(v) { return v === null || v === undefined ? v : semZeroNeg(c
 function divergenciaEfetiva(r) { return analisadoSemErro(r) && r.divergencia !== null && r.divergencia !== undefined ? 0 : r.divergencia; }
 function margemClienteEfetiva(r) { if (ehReposicao(r)) return r.divergenciaCliente; if (classifPrejuizoTotal(r) || classifMargemTotal(r)) return -(r.cobrado || 0); return zeraMargem(r) && r.divergenciaCliente !== null && r.divergenciaCliente !== undefined ? 0 : r.divergenciaCliente; }
 
+
+// ----- Filtro de seleção múltipla (canal, parceiro, UF, transportadora) -----
+// O valor do filtro vira uma lista; filtros antigos com um texto só continuam funcionando.
+function fv(x) { return Array.isArray(x) ? x : (x ? [x] : []); }
+function fTxt(x, todos) { const l = fv(x).map(v => v === '__sem__' ? 'sem canal' : v); return l.length ? l.join(', ') : todos; }
+const MS_HANDLERS = {};
+function multiSelectHtml(grupo, campo, rotuloTodos, opcoes, selecionados, larg = 'max-w-[220px]') {
+  const sel = new Set(fv(selecionados));
+  const nomes = opcoes.filter(o => sel.has(o.v)).map(o => o.l);
+  const rotulo = !nomes.length ? rotuloTodos : nomes.length === 1 ? nomes[0] : `${nomes.length} selecionados`;
+  return `<div class="ms-wrap relative inline-block" data-ms-grupo="${grupo}" data-ms-campo="${campo}">
+    <button type="button" class="ms-btn border ${sel.size ? 'border-brand-400 bg-brand-50 text-ink-800' : 'border-ink-200 bg-white'} rounded-lg px-2 py-1.5 text-left truncate ${larg} min-w-[140px]" title="${escapeHtml(nomes.join(', ') || rotuloTodos)}">${escapeHtml(rotulo)} ▾</button>
+    <div class="ms-panel hidden absolute left-0 z-50 mt-1 bg-white border border-ink-200 rounded-lg shadow-lg p-2 w-64">
+      <div class="max-h-64 overflow-auto space-y-0.5">
+        ${opcoes.map(o => `<label class="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-ink-50 cursor-pointer text-ink-700"><input type="checkbox" class="ms-chk w-3.5 h-3.5" value="${escapeHtml(o.v)}" ${sel.has(o.v) ? 'checked' : ''}><span class="truncate">${escapeHtml(o.l)}</span></label>`).join('') || '<div class="text-ink-400 px-1.5 py-1">Nenhuma opção</div>'}
+      </div>
+      <div class="flex items-center justify-between border-t border-ink-100 mt-2 pt-2">
+        <button type="button" class="ms-limpar text-ink-500 hover:text-ink-700">Limpar</button>
+        <button type="button" class="ms-ok bg-ink-900 hover:bg-ink-800 text-white rounded-md px-3 py-1 font-semibold">Aplicar</button>
+      </div>
+    </div>
+  </div>`;
+}
+document.addEventListener('click', (e) => {
+  const wrap = e.target.closest && e.target.closest('.ms-wrap');
+  document.querySelectorAll('.ms-panel').forEach(p => { if (!wrap || !wrap.contains(p)) p.classList.add('hidden'); });
+  if (!wrap) return;
+  const panel = wrap.querySelector('.ms-panel');
+  if (e.target.closest('.ms-btn')) { panel.classList.toggle('hidden'); return; }
+  const aplicar = (vals) => { panel.classList.add('hidden'); const h = MS_HANDLERS[wrap.dataset.msGrupo]; if (h) h(wrap.dataset.msCampo, vals); };
+  if (e.target.closest('.ms-limpar')) { aplicar([]); return; }
+  if (e.target.closest('.ms-ok')) aplicar(Array.from(wrap.querySelectorAll('.ms-chk:checked')).map(c => c.value));
+});
+
 // ----- Filtros da tela de resultados (canal, parceiro, UF, busca livre) -----
 function normBusca(s) { return (s ?? '').toString().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase(); }
 function passaFiltrosResultado(x, f, ehSemParceiro) {
   const cte = ehSemParceiro ? x : x.cte;
   const parceiroNome = ehSemParceiro ? null : x.parceiro?.nome;
   const canal = ehSemParceiro ? null : (x.canal || null);
-  if (f.canal) { if (f.canal === '__sem__' ? !!canal : canal !== f.canal) return false; }
-  if (f.parceiro && parceiroNome !== f.parceiro) return false;
-  if (f.uf && (cte.destUF || '') !== f.uf) return false;
+  const cs = fv(f.canal), ps = fv(f.parceiro), us = fv(f.uf);
+  if (cs.length && !cs.some(c => c === '__sem__' ? !canal : canal === c)) return false;
+  if (ps.length && !ps.includes(parceiroNome)) return false;
+  if (us.length && !us.includes(cte.destUF || '')) return false;
   if (f.busca) {
     const alvo = normBusca([x.origemDivergente ? 'ORIGEM DIVERGENTE ERRO DE ORIGEM' : '', (x.ticketsCustas || []).some(ticketTemCustas) ? 'CUSTAS TRANSPORTADORA TICKET ' + x.ticketsCustas.filter(ticketTemCustas).map(t => [t.custas, t.motivo, t.tipo, t.status].join(' ')).join(' ') : '', cte.nCT, cte.destMun, cte.destUF, ...(cte.notasFiscais || []).map(n => n.numero), x.pedido, canal, parceiroNome, ehSemParceiro ? cte.emitNome : ''].join(' '));
     if (!normBusca(f.busca).trim().split(/\s+/).every(t => alvo.includes(t))) return false;
@@ -4286,7 +4322,7 @@ function passaFiltrosResultado(x, f, ehSemParceiro) {
   return true;
 }
 function filtrarLote(v, f) {
-  const ativo = !!(f.canal || f.parceiro || f.uf || f.busca);
+  const ativo = !!(fv(f.canal).length || fv(f.parceiro).length || fv(f.uf).length || f.busca);
   if (!ativo) return { resultados: v.resultados, semParceiro: v.semParceiro || [], outrosFluxos: v.outrosFluxos || [], reentregas: v.reentregas || [], ativo };
   return {
     ativo,
@@ -4294,7 +4330,7 @@ function filtrarLote(v, f) {
     outrosFluxos: (v.outrosFluxos || []).filter(x => passaFiltrosResultado(x, f, false)),
     reentregas: (v.reentregas || []).filter(x => passaFiltrosResultado(x, f, false)),
     // sem parceiro não tem canal nem parceiro — some quando esses filtros estão ligados
-    semParceiro: (f.canal || f.parceiro) ? [] : (v.semParceiro || []).filter(x => passaFiltrosResultado(x, f, true)),
+    semParceiro: (fv(f.canal).length || fv(f.parceiro).length) ? [] : (v.semParceiro || []).filter(x => passaFiltrosResultado(x, f, true)),
   };
 }
 function renderBarraFiltros(v, f, qtdFiltrada, qtdTotal) {
@@ -4304,23 +4340,13 @@ function renderBarraFiltros(v, f, qtdFiltrada, qtdTotal) {
   const parceiros = Array.from(new Set(itens.map(x => x.parceiro?.nome).filter(Boolean))).sort();
   const ufs = Array.from(new Set([...itens.map(x => x.cte.destUF), ...(v.semParceiro || []).map(c => c.destUF)].filter(Boolean))).sort();
   const opt = (val, label, atual) => `<option value="${escapeHtml(val)}" ${atual === val ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-  const ativo = !!(f.canal || f.parceiro || f.uf || f.busca);
+  const ativo = !!(fv(f.canal).length || fv(f.parceiro).length || fv(f.uf).length || f.busca);
   return `
     <div class="mb-4 bg-white rounded-2xl border border-ink-100 px-4 py-3 flex flex-wrap items-center gap-3 text-xs">
       <span class="font-semibold text-ink-500 uppercase tracking-wide text-[11px]">Filtros</span>
-      <select data-filtro-res="canal" class="border border-ink-200 rounded-lg px-2 py-1.5 max-w-[200px]">
-        ${opt('', 'Todos os canais', f.canal || '')}
-        ${canais.map(c => opt(c, c, f.canal)).join('')}
-        ${temSemCanal ? opt('__sem__', 'Sem canal identificado', f.canal) : ''}
-      </select>
-      <select data-filtro-res="parceiro" class="border border-ink-200 rounded-lg px-2 py-1.5 max-w-[200px]">
-        ${opt('', 'Todos os parceiros', f.parceiro || '')}
-        ${parceiros.map(c => opt(c, c, f.parceiro)).join('')}
-      </select>
-      <select data-filtro-res="uf" class="border border-ink-200 rounded-lg px-2 py-1.5">
-        ${opt('', 'Todas as UFs', f.uf || '')}
-        ${ufs.map(c => opt(c, c, f.uf)).join('')}
-      </select>
+      ${multiSelectHtml('res', 'canal', 'Todos os canais', [...canais.map(c => ({ v: c, l: c })), ...(temSemCanal ? [{ v: '__sem__', l: 'Sem canal identificado' }] : [])], f.canal)}
+      ${multiSelectHtml('res', 'parceiro', 'Todos os parceiros', parceiros.map(c => ({ v: c, l: c })), f.parceiro)}
+      ${multiSelectHtml('res', 'uf', 'Todas as UFs', ufs.map(c => ({ v: c, l: c })), f.uf, 'max-w-[160px]')}
       <input id="filtroBuscaRes" value="${escapeHtml(f.busca || '')}" placeholder="Buscar CT-e, NF, pedido, cidade…" class="border border-ink-200 rounded-lg px-2.5 py-1.5 w-56">
       ${ativo ? `<button id="btnLimparFiltrosRes" class="text-brand-600 hover:text-brand-700 font-medium">Limpar filtros</button>` : ''}
       <span class="ml-auto text-ink-400">${ativo ? `Mostrando <strong class="text-ink-700">${qtdFiltrada}</strong> de ${qtdTotal} CT-e(s)` : `${qtdTotal} CT-e(s) no lote`}${canais.length === 0 ? ' · importe a planilha de notas (Excel) pra identificar o canal' : ''}</span>
@@ -4471,10 +4497,7 @@ function renderResultadosValidacao() {
     ` : ''}
   `;
 
-  $$('[data-filtro-res]').forEach(sel => sel.addEventListener('change', () => {
-    STATE._filtrosRes[sel.dataset.filtroRes] = sel.value;
-    renderResultadosValidacao();
-  }));
+  MS_HANDLERS.res = (campo, vals) => { STATE._filtrosRes[campo] = vals; renderResultadosValidacao(); };
   const inpBusca = $('#filtroBuscaRes');
   if (inpBusca) {
     if (STATE._focarBuscaRes) {
@@ -7560,8 +7583,9 @@ async function completarVencimentoAnalises(lista) {
 function filtrarAnalises(lista, f) {
   f = f || {};
   return lista.filter(r => {
-    if (f.canal && (f.canal === '__sem__' ? !!r.canal : r.canal !== f.canal)) return false;
-    if (f.transp && r.parceiroNome !== f.transp) return false;
+    const cs = fv(f.canal), ts = fv(f.transp);
+    if (cs.length && !cs.some(c => c === '__sem__' ? !r.canal : r.canal === c)) return false;
+    if (ts.length && !ts.includes(r.parceiroNome)) return false;
     if (f.de || f.ate) {
       // período = VENCIMENTO da fatura a que o CT-e/NF pertence (mesma base dos indicadores)
       const d = vencimentoAnaliseISO(r);
@@ -7617,7 +7641,7 @@ async function renderTratativas() {
   const transpAnalises = Array.from(new Set(analisadasTodas.map(r => r.parceiroNome).filter(Boolean))).sort();
   const fA = STATE._filtrosAnalise = STATE._filtrosAnalise || {};
   if (fA.de || fA.ate) await completarVencimentoAnalises(analisadasTodas).catch(e => console.warn('[vencimento análises]', e));
-  const filtroAtivo = !!(fA.canal || fA.transp || fA.de || fA.ate);
+  const filtroAtivo = !!(fv(fA.canal).length || fv(fA.transp).length || fA.de || fA.ate);
   const analisadas = filtrarAnalises(analisadasTodas, fA);
   const lista = $('#tratativasLista');
 
@@ -7648,17 +7672,10 @@ async function renderTratativas() {
         </span>
       </label>
       <label class="text-ink-500">Transportadora
-        <select data-filtro-an="transp" class="block mt-1 border border-ink-200 rounded-lg px-2 py-1.5 max-w-[220px]">
-          ${opt('', 'Todas', fA.transp || '')}
-          ${transpAnalises.map(t => opt(t, t, fA.transp)).join('')}
-        </select>
+        <div class="mt-1">${multiSelectHtml('an', 'transp', 'Todas', transpAnalises.map(t => ({ v: t, l: t })), fA.transp)}</div>
       </label>
       <label class="text-ink-500">Canal
-        <select data-filtro-an="canal" class="block mt-1 border border-ink-200 rounded-lg px-2 py-1.5 max-w-[200px]">
-          ${opt('', 'Todos os canais', fA.canal || '')}
-          ${canaisAnalises.map(c => opt(c, c, fA.canal)).join('')}
-          ${opt('__sem__', 'Sem canal identificado', fA.canal)}
-        </select>
+        <div class="mt-1">${multiSelectHtml('an', 'canal', 'Todos os canais', [...canaisAnalises.map(c => ({ v: c, l: c })), { v: '__sem__', l: 'Sem canal identificado' }], fA.canal)}</div>
       </label>
       ${filtroAtivo ? `<button id="btnLimparFiltrosAn" class="text-brand-600 hover:text-brand-700 font-medium self-center">Limpar filtros</button>` : ''}
       <span class="ml-auto self-center text-ink-400">${filtroAtivo ? `Mostrando <strong class="text-ink-700">${analisadas.filter(entraNasAnalises).length}</strong> de ${analisadasTodas.filter(entraNasAnalises).length} análise(s) — o Excel sai com esse filtro` : `${analisadasTodas.filter(entraNasAnalises).length} análise(s) — sem filtro, o Excel sai geral`}</span>
@@ -7676,6 +7693,7 @@ async function renderTratativas() {
     <p class="text-xs text-ink-300 mt-3">Um CT-e com mais de uma classificação aparece em cada uma delas, com o valor e o status próprios. Diferença: erro de tabela/transportadora/proposta = subtotal calculado − subtotal cobrado (sem ICMS); plataforma, Intelipost e transportadora diferente da cotada = frete do cliente − frete cobrado. Negativo = prejuízo. CT-es classificados como "Sem erro" não aparecem aqui — servem só pra marcar que a divergência foi conferida e é aceitável.</p>
   `;
   $$('[data-filtro-an]').forEach(el => el.addEventListener('change', () => { STATE._filtrosAnalise[el.dataset.filtroAn] = el.value; STATE._anPagina = 1; renderTratativas(); }));
+  MS_HANDLERS.an = (campo, vals) => { STATE._filtrosAnalise[campo] = vals; STATE._anPagina = 1; renderTratativas(); };
   const btnLimparAn = $('#btnLimparFiltrosAn');
   if (btnLimparAn) btnLimparAn.addEventListener('click', () => { STATE._filtrosAnalise = {}; renderTratativas(); });
   atualizarTextoExportar();
@@ -7705,7 +7723,7 @@ function atualizarTextoExportar() {
   const partes = [];
   if (aba !== 'todos') { const c = CLASSIFICACOES_DIVERGENCIA.find(x => x.valor === aba); partes.push(c ? c.labelCurta : aba); }
   if (subAba !== 'todos') partes.push(infoStatusTratativa(subAba).label);
-  if (fA.canal || fA.transp || fA.de || fA.ate) partes.push('com filtros');
+  if (fv(fA.canal).length || fv(fA.transp).length || fA.de || fA.ate) partes.push('com filtros');
   el.textContent = partes.length ? `Exportar Excel (${partes.join(' · ')})` : 'Exportar Excel (geral)';
 }
 
@@ -7975,8 +7993,8 @@ function exportarTratativasXlsx() {
     `Tipo de erro: ${aba === 'todos' ? 'todos' : (infoClassif(aba) || {}).label || aba}`,
     `Status: ${infoStatus ? infoStatus.label : 'todos'}`,
     `Período (vencimento da fatura): ${fA.de || fA.ate ? `${fA.de ? fmtDataCurtaISO(fA.de) : 'início'} a ${fA.ate ? fmtDataCurtaISO(fA.ate) : 'hoje'}` : 'todos'}`,
-    `Transportadora: ${fA.transp || 'todas'}`,
-    `Canal: ${fA.canal ? (fA.canal === '__sem__' ? 'sem canal identificado' : fA.canal) : 'todos'}`,
+    `Transportadora: ${fTxt(fA.transp, 'todas')}`,
+    `Canal: ${fTxt(fA.canal, 'todos')}`,
   ];
   const resumoLinhas = [['Relatório de Análises de Divergência'], ...descFiltros.map(t => [t]), [], ['Tipo de erro', 'Quantidade', 'Valor total (R$)']];
   CLASSIFICACOES_DIVERGENCIA.filter(c => !CLASSIF_SEM_ANALISE.includes(c.valor) && (aba === 'todos' || c.valor === aba)).forEach(cat => {
@@ -7987,7 +8005,7 @@ function exportarTratativasXlsx() {
   XLSX.utils.book_append_sheet(wb, wsResumo, 'Resumo');
   wb.SheetNames.unshift(wb.SheetNames.pop()); // move Resumo pro início
 
-  const sufixo = [aba !== 'todos' ? aba : '', infoStatus ? infoStatus.label.replace(/[\s-]+/g, '') : '', fA.transp ? fA.transp.split(' ')[0] : '', fA.de || fA.ate ? `${fA.de || 'inicio'}_a_${fA.ate || 'hoje'}` : ''].filter(Boolean).map(x => '_' + x).join('');
+  const sufixo = [aba !== 'todos' ? aba : '', infoStatus ? infoStatus.label.replace(/[\s-]+/g, '') : '', fv(fA.transp).length === 1 ? fv(fA.transp)[0].split(' ')[0] : '', fA.de || fA.ate ? `${fA.de || 'inicio'}_a_${fA.ate || 'hoje'}` : ''].filter(Boolean).map(x => '_' + x).join('');
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   downloadBlob(new Blob([out], { type: 'application/octet-stream' }), `Analises_Divergencia${sufixo}.xlsx`);
 }
