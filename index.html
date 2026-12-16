@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-16-regiao-tolerante';
+const APP_VERSION = '2026-12-16-regiao-codigo-parenteses';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2135,8 +2135,18 @@ function encontrarTarifa(motor, uf, regiao) {
   const doUf = (motor.tarifas || []).filter(t => (t.uf || '').toUpperCase().trim() === ufN);
   // 1º nome igual; 2º ignorando espaços/traços/pontos ("BLU P" = "BLU-P" = "BLUP")
   const compacta = (x) => normalizaRegiao(x).replace(/[^A-Z0-9]/g, '');
+  // 3º "Blumenau (BLUP)" na grade = "BLUP" ou "Blumenau" na abrangência (e vice-versa):
+  // compara o código entre parênteses e o nome sem ele
+  const apelidos = (x) => {
+    const t = normalizaRegiao(x);
+    const m = /^(.*?)\s*\(([^)]*)\)\s*$/.exec(t);
+    const lista = m ? [t, m[1], m[2]] : [t];
+    return new Set(lista.map(y => y.replace(/[^A-Z0-9]/g, '')).filter(Boolean));
+  };
+  const alvo = apelidos(regiao);
   return doUf.find(t => normalizaRegiao(t.regiao) === regN)
     || doUf.find(t => compacta(t.regiao) === compacta(regiao))
+    || doUf.find(t => Array.from(apelidos(t.regiao)).some(a => alvo.has(a)))
     || null;
 }
 
