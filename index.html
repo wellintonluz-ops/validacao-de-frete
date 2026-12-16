@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-07-historico-recalcular-varios';
+const APP_VERSION = '2026-12-16-vincular-nf-manual';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -902,6 +902,16 @@ const DataLayer = {
       snap.docs.forEach(d => { cache[d.id] = JSON.parse(d.data().dados || '{}'); });
     }
     return cache;
+  },
+  // Acha NF-es salvas pelo NÚMERO (pra vincular manualmente a um CT-e que não referencia nota)
+  async buscarNfesPorNumero(numero) {
+    const n = parseInt(String(numero).replace(/\D/g, ''), 10);
+    if (isNaN(n)) return [];
+    if (OFFLINE_MODE) return Object.values(localDB_read().notasFiscaisSalvas || {}).filter(x => parseInt(x.nNF, 10) === n);
+    const balde = 'n' + Math.floor(n / 500);
+    delete (STATE._nfeBaldes || {})[balde]; // lê de novo: a nota pode ter sido importada agora
+    const baldes = await this._carregarBaldesNfe([balde]);
+    return Object.values(baldes[balde] || {}).filter(x => parseInt(x.nNF, 10) === n);
   },
   // Busca só as NF-es que interessam (pelas chaves que os CT-es referenciam). Guardadas em
   // "baldes" de 500 números por documento — um lote inteiro costuma cair em 1 ou 2 baldes.
@@ -1908,6 +1918,12 @@ function recalcularComCubagem(resultados, produtosMap) {
   let recalculados = 0, semFator = 0;
   resultados.forEach(r => {
     if (!r._itensNFe) return; // precisa da NF-e já casada (mesmo passo de importação)
+    // lote reaberto pelo Histórico guarda só {id, nome} do parceiro: usa o cadastro completo
+    if (r.parceiro && !r.parceiro.motor) {
+      const cad = (STATE.parceiros || []).find(x => !x.rascunho && x.id === r.parceiro.id)
+        || (STATE.parceiros || []).find(x => !x.rascunho && normalizaNomeParceiro(x.nome) === normalizaNomeParceiro(nomeOriginalParceiro(r.parceiro)));
+      if (cad) r.parceiro = cad;
+    }
     const pCalc = parceiroCalculo(r);
     const fator = pCalc.fatorCubagem;
     if (!fator) { semFator++; return; }
@@ -3386,7 +3402,7 @@ function trimResultadoParaHistorico(r) {
       pICMS: r.cte.pICMS, vICMS: r.cte.vICMS,
       comps: r.cte.comps, compsBrutos: r.cte.compsBrutos,
       notasFiscais: r.cte.notasFiscais,
-      tpCTe: r.cte.tpCTe ?? null, ctesComplementados: r.cte.ctesComplementados || null, notasHerdadasDe: r.cte.notasHerdadasDe || null,
+      tpCTe: r.cte.tpCTe ?? null, ctesComplementados: r.cte.ctesComplementados || null, notasHerdadasDe: r.cte.notasHerdadasDe || null, nfVinculadaManual: !!r.cte.nfVinculadaManual,
     },
     parceiro: { id: r.parceiro.id, nome: r.parceiro.nome },
     calc: {
@@ -5409,6 +5425,41 @@ function explicacaoCobradoFretePeso(r, valorCobrado) {
   return linhas.join('\n');
 }
 
+
+// CT-e que não referencia nenhuma NF-e no XML (ex: complementar cujo original não foi
+// importado): o usuário informa o nº da nota, o sistema acha a NF-e salva, vincula ao
+// CT-e e recalcula o lote (frete do cliente, margem, cubagem).
+async function vincularNfManual(idx) {
+  const v = STATE.ultimaValidacao;
+  const r = v && v.resultados[idx];
+  const inp = $('#inpNfManual');
+  if (!r || !inp) return;
+  const nums = inp.value.split(/[;,\s]+/).map(x => x.replace(/\D/g, '')).filter(Boolean);
+  if (!nums.length) { toast('Informe o número da NF.', 'warn'); return; }
+  const achadas = [], faltando = [];
+  for (const n of nums) {
+    const nfs = await DataLayer.buscarNfesPorNumero(n).catch(() => []);
+    if (!nfs.length) { faltando.push(n); continue; }
+    // mesma numeração em séries/emitentes diferentes: prefere a do mesmo destino do CT-e
+    const melhor = nfs.find(x => x.destCEP && r.cte.destCEP && String(x.destCEP) === String(r.cte.destCEP)) || nfs[0];
+    achadas.push(melhor);
+  }
+  if (faltando.length) { toast(`NF ${faltando.join(', ')} não está salva no sistema — importe o XML (ou a planilha) da nota primeiro.`, 'error'); return; }
+  r.cte.notasFiscais = achadas.map(n => ({ numero: parseInt(n.nNF, 10), chave: n.chave }));
+  r.cte.nfVinculadaManual = true;
+  document.querySelectorAll('[data-detalhe-cte]').forEach(m => m.remove());
+  if (!v.historicoId) {
+    // lote ainda não salvo: casa na tela; vai pro Histórico ao salvar
+    enriquecerComNotasFiscais([r], achadas);
+    renderResultadosValidacao();
+  } else {
+    await recalcularLoteAtual(undefined, { silencioso: true });
+  }
+  toast(`NF ${nums.join(', ')} vinculada ao CT-e ${r.cte.nCT}${v.historicoId ? ' e lote recalculado/salvo' : ''}.`, 'success');
+  const novoIdx = (STATE.ultimaValidacao.resultados || []).findIndex(x => x.cte.chave === r.cte.chave);
+  if (novoIdx >= 0) abrirDetalheCte(novoIdx);
+}
+
 function abrirDetalheCte(idx) {
   const r = STATE.ultimaValidacao.resultados[idx];
   if (!r) return;
@@ -5499,7 +5550,10 @@ function abrirDetalheCte(idx) {
     const lista = r.nfesVinculadas || [];
     if (lista.length > 1 || (r.qtdNotasCte > 1 && lista.length)) partes.push(`Notas do cliente casadas (${lista.length} de ${r.qtdNotasCte || lista.length}): ${lista.map(n => `NF ${escapeHtml(n.nNF || '')} ${fmtBRL(n.frete)} (${n.fonte === 'planilha' ? 'planilha' : 'XML'})`).join(' + ')} = <strong>${fmtBRL(lista.reduce((a, n) => a + (n.frete || 0), 0))}</strong>${r.qtdNotasCte > lista.length ? ` <span class="text-amber-700 font-semibold">— faltam ${r.qtdNotasCte - lista.length} nota(s) sem frete do cliente (importe o XML ou a planilha)</span>` : ''}`);
     else if (r.nfeVinculada) partes.push(`Nota do cliente casada: NF ${escapeHtml(r.nfeVinculada.nNF || '')} (${r.nfeVinculada.fonte === 'planilha' ? 'planilha Excel' : 'XML da NF-e'})`);
-    else partes.push(`Nenhuma nota do cliente (XML ou planilha) casada com este CT-e ainda <button onclick="atualizarNfesDoLote()" class="ml-1 text-brand-600 hover:text-brand-700 font-semibold underline">Atualizar NF-e</button>`);
+    else partes.push(`Nenhuma nota do cliente (XML ou planilha) casada com este CT-e ainda <button onclick="atualizarNfesDoLote()" class="ml-1 text-brand-600 hover:text-brand-700 font-semibold underline">Atualizar NF-e</button>
+      <span class="block mt-1.5">Vincular manualmente: <input id="inpNfManual" placeholder="Nº da NF (várias: separe com ;)" class="border border-ink-200 rounded px-2 py-0.5 text-[11px] w-52">
+      <button onclick="vincularNfManual(${idx})" class="ml-1 bg-ink-900 hover:bg-ink-800 text-white rounded px-2 py-0.5 text-[11px] font-semibold">Vincular</button></span>`);
+    if (r.cte.nfVinculadaManual) partes.unshift('<strong class="text-ink-600">NF vinculada manualmente</strong> (o XML do CT-e não referencia nota)');
     if (r.cte.notasHerdadasDe) partes.unshift(`<strong class="text-ink-600">CT-e complementar</strong> do CT-e ${escapeHtml(String(r.cte.notasHerdadasDe))} — NF-e herdada dele`);
     partes.push(r.reposicao ? `<strong class="text-amber-700">REPOSIÇÃO</strong> — ${escapeHtml(r.obsFluxo || 'FLUXO')}` : '"FLUXO"/"REPOSIÇÃO" não encontrado nas observações da nota/CT-e');
     const tks = (r.ticketsCustas || []).filter(ticketTemCustas).map(t => `<div class="mt-1 text-violet-800">🎫 <strong>Custas transportadora</strong> — NF ${escapeHtml(t.nf)}: ${escapeHtml(t.custas || '—')} · ${escapeHtml(t.tipo || '—')} · ${escapeHtml(t.motivo || '—')} · status ${escapeHtml(t.status || '—')}${t.abertoEm ? ' · aberto em ' + escapeHtml(t.abertoEm.replace('T', ' ')) : ''}${t.nfCompra?.length ? ' · NF de compra ' + escapeHtml(t.nfCompra.join(', ')) : ''}</div>`).join('');
