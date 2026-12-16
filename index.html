@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-16-marcar-reentrega';
+const APP_VERSION = '2026-12-16-regiao-tolerante';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2132,9 +2132,12 @@ function traduzirRegiaoParaTabela(parceiro, uf, regiaoAbrangencia) {
 function encontrarTarifa(motor, uf, regiao) {
   const ufN = (uf || '').toUpperCase().trim();
   const regN = normalizaRegiao(regiao);
-  return (motor.tarifas || []).find(t =>
-    (t.uf || '').toUpperCase().trim() === ufN && normalizaRegiao(t.regiao) === regN
-  ) || null;
+  const doUf = (motor.tarifas || []).filter(t => (t.uf || '').toUpperCase().trim() === ufN);
+  // 1º nome igual; 2º ignorando espaços/traços/pontos ("BLU P" = "BLU-P" = "BLUP")
+  const compacta = (x) => normalizaRegiao(x).replace(/[^A-Z0-9]/g, '');
+  return doUf.find(t => normalizaRegiao(t.regiao) === regN)
+    || doUf.find(t => compacta(t.regiao) === compacta(regiao))
+    || null;
 }
 
 function calcFaixaPeso(peso, tarifaRow, faixasPeso, baseExcedente) {
@@ -4808,7 +4811,7 @@ function renderAbrangenciaUsada(r) {
       <strong>${escapeHtml(abr.cidade || '—')}</strong>
       (<span class="font-mono">${abr.cepIni}</span>–<span class="font-mono">${abr.cepFim}</span>) · TDA nessa faixa: ${abr.tda ? 'R$ ' + fmtNum(abr.tda) : 'não tem'}
       ${municipioDivergente ? `<br>O CT-e declara o município como "<strong>${escapeHtml(munDeclarado)}</strong>" — diferente do município dessa faixa de CEP na planilha. Foi por isso que a TDA veio "não aplicável" mesmo o parceiro tendo cobrado.` : ''}
-      ${r.calc.status === 'SEM_TARIFA' ? `<br>⚠ A região "<strong>${escapeHtml(abr.regiao)}</strong>" foi encontrada na abrangência, mas não existe nenhuma linha na tabela de tarifas do parceiro para UF ${escapeHtml(ufUsada)} + essa região — confira se a grade de tarifas está completa.` : ''}
+      ${r.calc.status === 'SEM_TARIFA' ? `<br>⚠ A região "<strong>${escapeHtml(abr.regiao)}</strong>" foi encontrada na abrangência, mas não existe nenhuma linha na tabela de tarifas do parceiro para UF ${escapeHtml(ufUsada)} + essa região — confira se a grade de tarifas está completa.${(() => { const pc = (STATE.parceiros || []).find(x => !x.rascunho && r.parceiro && x.id === r.parceiro.id) || r.parceiro; const regs = Array.from(new Set(((pc && pc.motor && pc.motor.tarifas) || []).filter(t => (t.uf || '').toUpperCase().trim() === String(ufUsada || '').toUpperCase()).map(t => t.regiao))); return regs.length ? ` Regiões de ${escapeHtml(ufUsada)} na grade de tarifas: <strong>${regs.map(x => escapeHtml(x)).join(', ')}</strong>.` : ` A grade de tarifas não tem nenhuma linha de ${escapeHtml(ufUsada)}.`; })()} Se você acabou de atualizar a tabela, clique em "Recalcular com cadastro atual".` : ''}
     </div>`;
 }
 
