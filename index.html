@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-16-filtros-multiplos';
+const APP_VERSION = '2026-12-16-filtros-selecionar-tudo';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -4284,6 +4284,7 @@ function multiSelectHtml(grupo, campo, rotuloTodos, opcoes, selecionados, larg =
   return `<div class="ms-wrap relative inline-block" data-ms-grupo="${grupo}" data-ms-campo="${campo}">
     <button type="button" class="ms-btn border ${sel.size ? 'border-brand-400 bg-brand-50 text-ink-800' : 'border-ink-200 bg-white'} rounded-lg px-2 py-1.5 text-left truncate ${larg} min-w-[140px]" title="${escapeHtml(nomes.join(', ') || rotuloTodos)}">${escapeHtml(rotulo)} ▾</button>
     <div class="ms-panel hidden absolute left-0 z-50 mt-1 bg-white border border-ink-200 rounded-lg shadow-lg p-2 w-64">
+      ${opcoes.length > 1 ? `<label class="flex items-center gap-2 px-1.5 py-1 mb-1 rounded hover:bg-ink-50 cursor-pointer font-semibold text-ink-800 border-b border-ink-100"><input type="checkbox" class="ms-todos w-3.5 h-3.5" ${opcoes.length && opcoes.every(o => sel.has(o.v)) ? 'checked' : ''}><span>Selecionar tudo</span></label>` : ''}
       <div class="max-h-64 overflow-auto space-y-0.5">
         ${opcoes.map(o => `<label class="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-ink-50 cursor-pointer text-ink-700"><input type="checkbox" class="ms-chk w-3.5 h-3.5" value="${escapeHtml(o.v)}" ${sel.has(o.v) ? 'checked' : ''}><span class="truncate">${escapeHtml(o.l)}</span></label>`).join('') || '<div class="text-ink-400 px-1.5 py-1">Nenhuma opção</div>'}
       </div>
@@ -4300,6 +4301,8 @@ document.addEventListener('click', (e) => {
   if (!wrap) return;
   const panel = wrap.querySelector('.ms-panel');
   if (e.target.closest('.ms-btn')) { panel.classList.toggle('hidden'); return; }
+  if (e.target.classList && e.target.classList.contains('ms-todos')) { wrap.querySelectorAll('.ms-chk').forEach(c => { c.checked = e.target.checked; }); return; }
+  if (e.target.classList && e.target.classList.contains('ms-chk')) { const t = wrap.querySelector('.ms-todos'); if (t) t.checked = Array.from(wrap.querySelectorAll('.ms-chk')).every(c => c.checked); return; }
   const aplicar = (vals) => { panel.classList.add('hidden'); const h = MS_HANDLERS[wrap.dataset.msGrupo]; if (h) h(wrap.dataset.msCampo, vals); };
   if (e.target.closest('.ms-limpar')) { aplicar([]); return; }
   if (e.target.closest('.ms-ok')) aplicar(Array.from(wrap.querySelectorAll('.ms-chk:checked')).map(c => c.value));
