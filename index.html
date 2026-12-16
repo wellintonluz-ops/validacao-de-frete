@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-16-regiao-codigo-parenteses';
+const APP_VERSION = '2026-12-16-cubagem-m3-cte';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1278,7 +1278,9 @@ function parseCteXml(xmlString, fileName) {
         pesosKg.push({ tp: (tp || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), val });
       }
       // cUnid 00 = metro cúbico (padrão do CT-e), independente do texto do tpMed
-      if (xmlText(q, 'cUnid') === '00' && val != null && qtds._m3 == null) qtds._m3 = val;
+      // (várias linhas em m³ — ex: "CUBAGEM M3 = 0" + "M3 = 1,4058": fica a maior)
+      const ehM3 = cUnid === '00' || /^(M3|M³|METROS? CUBICOS?|CUBAGEM|VOLUME M3)\b/.test((tp || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+      if (ehM3 && val != null && val > 0 && (qtds._m3 == null || val > qtds._m3)) qtds._m3 = val;
     });
   }
 
@@ -1329,7 +1331,7 @@ function parseCteXml(xmlString, fileName) {
     vCarga: xmlNum(infCarga, 'vCarga'),
     ...identificarPesosCte(pesosKg),
     pesosXml: pesosKg.map(p => ({ tp: p.tp, val: p.val })),
-    m3: qtds['M3'] ?? qtds['M³'] ?? qtds._m3 ?? (Object.entries(qtds).find(([k]) => /^(M3|M³|METROS? CUBICOS?|CUBAGEM)\b/.test(k.normalize('NFD').replace(/[\u0300-\u036f]/g, '')))?.[1]) ?? null,
+    m3: qtds._m3 ?? qtds['M3'] ?? qtds['M³'] ?? (Object.entries(qtds).find(([k]) => /^(M3|M³|METROS? CUBICOS?|CUBAGEM)\b/.test(k.normalize('NFD').replace(/[\u0300-\u036f]/g, '')))?.[1]) ?? null,
 
     pICMS: xmlNum(icms00, 'pICMS') ?? buscarTagPorPrefixo(icms00, 'pICMS') ?? buscarTagEmQualquerLugar(infCte, 'pICMS') ?? buscarTagPorPrefixo(icmsWrapper, 'pICMS'),
     vICMS: xmlNum(icms00, 'vICMS') ?? buscarTagPorPrefixo(icms00, 'vICMS') ?? buscarTagEmQualquerLugar(infCte, 'vICMS') ?? buscarTagPorPrefixo(icmsWrapper, 'vICMS'),
@@ -5377,7 +5379,7 @@ async function completarInfoCubagemExibicao(r, idx) {
 // o peso que ela usou e quanto a tabela negociada dá pra esse mesmo peso — pra comparar
 // com a nossa conta (que fica no tooltip do calculado)
 function explicacaoCobradoFretePeso(r, valorCobrado) {
-  const cte = r.cte || {};
+  let cte = r.cte || {};
   const linhas = [`Cobrado pela transportadora: ${fmtBRL(valorCobrado)}.`];
   const pesos = (cte.pesosXml || []).filter(p => p && p.val != null);
   const realDaNota = cte.pesoRealFonte === 'nfe';
@@ -5409,7 +5411,9 @@ function explicacaoCobradoFretePeso(r, valorCobrado) {
     const ic = r.pesoCubadoInfo;
     linhas.push(`Nossa cubagem (produtos da NF-e): ${fmtNum(ic.volumeTotalM3, 3)} m³ × fator ${fmtNum(ic.fatorCubagem)} = ${fmtNum(ic.pesoCubado)} kg cubado.`);
   }
-  const temCubXml = cte.pesoCubadoXml != null && cte.pesoCubadoXml > 0;
+  const cubPorM3 = (!cubXml && cte.m3 > 0 && fator) ? clamp2(cte.m3 * fator) : null; // CT-e só com m³: cubado = m³ × fator
+  const temCubXml = (cte.pesoCubadoXml != null && cte.pesoCubadoXml > 0) || cubPorM3 != null;
+  if (cubPorM3 != null) cte = { ...cte, pesoCubadoXml: cubPorM3 };
   const pesoTransp = cte.pesoBC ?? (temCubXml || cte.pesoReal != null ? Math.max(cte.pesoReal || 0, cte.pesoCubadoXml || 0) : null);
   if (pesoTransp != null) {
     if (!(realDaNota && !pesos.length && cte.pesoBC == null)) linhas.push(`Peso que a transportadora usou: ${fmtNum(pesoTransp)} kg${cte.pesoBC != null ? ' (peso base de cálculo do CT-e)' : ' (maior entre o peso real e o cubado do CT-e)'}${(() => {
@@ -5635,7 +5639,7 @@ function abrirDetalheCte(idx) {
         <div>
           <div class="text-sm font-semibold text-ink-900">CT-e ${escapeHtml(r.cte.nCT)} · ${escapeHtml(r.parceiro.nome)}</div>
           ${r.origemDivergente ? `<div class="text-xs mt-1 mb-1 px-2 py-1 rounded-lg bg-orange-50 text-orange-800 border border-orange-200">⚠ <strong>Erro de origem na emissão:</strong> o CT-e saiu de ${escapeHtml(r.origemDivergente.municipio)}/${escapeHtml(r.origemDivergente.uf)}, mas a origem cadastrada do parceiro é ${escapeHtml(r.origemDivergente.esperado || '—')}. Validado normalmente pela tabela (pelo destino), junto com os demais.</div>` : ''}
-          <div class="text-xs text-ink-400">${escapeHtml(r.cte.destMun)}/${escapeHtml(r.cte.destUF)} · região "${escapeHtml(r.calc.regiaoEncontrada || '—')}" · peso base cálc. ${fmtNum(r.cte.pesoBC ?? r.cte.pesoReal)} kg${(r.cte.pesosXml && r.cte.pesosXml.length) ? ` <span class="text-ink-400">(XML: ${r.cte.pesosXml.map(p => `${escapeHtml(p.tp || 'PESO')} ${fmtNum(p.val)}kg`).join(' · ')})</span>` : (r.cte.pesosXml ? ' <span class="text-amber-700">(XML do CT-e sem peso em KG)</span>' : '')}${r.pesoCubadoInfo ? ` <span class="text-ink-300">(peso usado no cálculo: ${fmtNum(r.pesoCubadoInfo.pesoFinal)} kg — ${r.pesoCubadoInfo.isentoCubagem ? `isento de cubagem: volume ${fmtNum(r.pesoCubadoInfo.volumeTotalM3, 3)} m³ ≤ ${fmtNum(r.pesoCubadoInfo.limiteIsencao, 2)} m³, peso real` : 'cubagem própria'})</span>` : ''}${!r.pesoCubadoInfo && r.calc.isencaoCubagem ? `<div class="mt-0.5 ${r.calc.isencaoCubagem.isento ? 'text-emerald-700' : 'text-ink-500'}">${r.calc.isencaoCubagem.isento ? '✓ ' : ''}${escapeHtml(r.calc.isencaoCubagem.texto)}</div>` : ''}</div>
+          <div class="text-xs text-ink-400">${escapeHtml(r.cte.destMun)}/${escapeHtml(r.cte.destUF)} · região "${escapeHtml(r.calc.regiaoEncontrada || '—')}" · peso base cálc. ${fmtNum(r.cte.pesoBC ?? r.cte.pesoReal)} kg${(r.cte.pesosXml && r.cte.pesosXml.length) ? ` <span class="text-ink-400">(XML: ${r.cte.pesosXml.map(p => `${escapeHtml(p.tp || 'PESO')} ${fmtNum(p.val)}kg`).join(' · ')}${r.cte.m3 > 0 ? ` · CUBAGEM ${fmtNum(r.cte.m3, 4)} m³` : ''})</span>` : (r.cte.pesosXml ? ' <span class="text-amber-700">(XML do CT-e sem peso em KG)</span>' : '')}${r.pesoCubadoInfo ? ` <span class="text-ink-300">(peso usado no cálculo: ${fmtNum(r.pesoCubadoInfo.pesoFinal)} kg — ${r.pesoCubadoInfo.isentoCubagem ? `isento de cubagem: volume ${fmtNum(r.pesoCubadoInfo.volumeTotalM3, 3)} m³ ≤ ${fmtNum(r.pesoCubadoInfo.limiteIsencao, 2)} m³, peso real` : 'cubagem própria'})</span>` : ''}${!r.pesoCubadoInfo && r.calc.isencaoCubagem ? `<div class="mt-0.5 ${r.calc.isencaoCubagem.isento ? 'text-emerald-700' : 'text-ink-500'}">${r.calc.isencaoCubagem.isento ? '✓ ' : ''}${escapeHtml(r.calc.isencaoCubagem.texto)}</div>` : ''}</div>
           <div class="text-xs text-ink-400 mt-0.5">${nfsTxt}${emissaoTxt}${canalTxt} · chave CT-e <span class="font-mono text-[10px]">${escapeHtml(r.cte.chave)}</span></div>
           ${renderAbrangenciaUsada(r)}
           ${infoNotaCliente}
