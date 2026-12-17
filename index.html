@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-17-imp-repassado-por-nome';
+const APP_VERSION = '2026-12-17-marcar-devolucao';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1953,7 +1953,7 @@ function recalcularComCubagem(resultados, produtosMap) {
     r.pesoCubadoInfo = { ...infoCubagem, pesoFinal, pesoCalculadoProprio: pesoNosso, usouPesoDeclarado: usaDeclarado && Math.abs(pesoNosso - pesoDecl) > 1e-9, pesoDeclaradoCte: r.cte.pesoBC, pesoRealCte: r.cte.pesoReal ?? null, isentoCubagem, limiteIsencao: limiteIsencao || null };
 
     if (!indicesPorParceiro[pCalc.id]) indicesPorParceiro[pCalc.id] = buildAbrangenciaIndex(pCalc.abrangencia || []);
-    const enderecoConsulta = r.tipoOperacao === 'devolucao' ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
+    const enderecoConsulta = (r.tipoOperacao === 'devolucao' && !(r.devolucaoManual && /GARUVA/i.test(r.cte.remMun || ''))) ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
     const calcCorrigido = calcularParceiro(r.cte, pCalc, indicesPorParceiro[pCalc.id], enderecoConsulta, pesoFinal);
     r.calc = calcCorrigido;
     r.calculado = calcCorrigido.totalCalculado;
@@ -2422,7 +2422,7 @@ function recalcularResultado(r) {
   const p = parceiroCalculo(r);
   if (!p || !p.motor) return;
   const idx = buildAbrangenciaIndex(p.abrangencia || []);
-  const enderecoConsulta = r.tipoOperacao === 'devolucao' ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
+  const enderecoConsulta = (r.tipoOperacao === 'devolucao' && !(r.devolucaoManual && /GARUVA/i.test(r.cte.remMun || ''))) ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
   r.calc = calcularParceiro(r.cte, p, idx, enderecoConsulta);
   r.calculado = r.calc.totalCalculado;
   r.divergencia = (r.calculado !== null) ? clamp2(r.cobrado - r.calculado) : null;
@@ -3465,6 +3465,7 @@ function trimResultadoParaHistorico(r) {
     calculado: r.calculado,
     divergencia: r.divergencia,
     tipoOperacao: r.tipoOperacao,
+    devolucaoManual: !!r.devolucaoManual,
     origemDivergente: r.origemDivergente || null,
     ticketsCustas: r.ticketsCustas || null,
     valorFreteCliente: r.valorFreteCliente,
@@ -3692,12 +3693,12 @@ async function recalcularLoteAtual(loteParam, opts = {}) {
       r.parceiro = p;
       const pCalc = parceiroCalculo(r); // mantém a tabela em rascunho escolhida na análise, se houver
       // reavalia o sentido do trajeto (ex: CT-e que chega em Garuva vindo de outra cidade = devolução)
-      const tipoNovo = identificarTipoOperacao(r.cte, p);
+      const tipoNovo = r.devolucaoManual ? 'devolucao' : identificarTipoOperacao(r.cte, p);
       if (tipoNovo === 'devolucao') { r.tipoOperacao = tipoNovo; r.origemDivergente = null; }
       else if (tipoNovo === 'saida') { r.tipoOperacao = tipoNovo; if (!(r.cte.xMunIni && inicioDivergenteDaBase(r.cte, p))) r.origemDivergente = null; }
       else if (tipoNovo === 'outro') { r.tipoOperacao = 'saida'; r.origemDivergente = { municipio: r.cte.xMunIni || r.cte.remMun || '', uf: r.cte.UFIni || r.cte.remUF || '', esperado: p.origem || '' }; }
       if (!indices[pCalc.id]) indices[pCalc.id] = buildAbrangenciaIndex(pCalc.abrangencia || []);
-      const enderecoConsulta = r.tipoOperacao === 'devolucao' ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
+      const enderecoConsulta = (r.tipoOperacao === 'devolucao' && !(r.devolucaoManual && /GARUVA/i.test(r.cte.remMun || ''))) ? { uf: r.cte.remUF, cep: r.cte.remCEP } : null;
       r.calc = calcularParceiro(r.cte, pCalc, indices[pCalc.id], enderecoConsulta);
       r.calculado = r.calc.totalCalculado;
       r.divergencia = (r.calculado !== null) ? clamp2(r.cobrado - r.calculado) : null;
@@ -5609,6 +5610,28 @@ async function marcarComoReentrega(idx) {
   toast(`CT-e ${r.cte.nCT} marcado como reentrega${nums.length ? ` (NF ${nums.join(', ')})` : ''}${v.historicoId ? ' e salvo no Histórico' : ''}.`, 'success');
 }
 
+
+// Transportadora que não emite o CT-e como devolução (o sentido do trajeto não denuncia):
+// o usuário marca na mão. Vira devolução (prejuízo total), mantida em todo recálculo.
+async function marcarComoDevolucao(idx, marcar) {
+  const v = STATE.ultimaValidacao;
+  const r = v && v.resultados[idx];
+  if (!r) return;
+  r.devolucaoManual = !!marcar;
+  if (marcar) { r.tipoOperacao = 'devolucao'; r.origemDivergente = null; }
+  document.querySelectorAll('[data-detalhe-cte]').forEach(m => m.remove());
+  if (v.historicoId) {
+    await recalcularLoteAtual(undefined, { silencioso: true });
+  } else {
+    if (!marcar) r.tipoOperacao = identificarTipoOperacao(r.cte, r.parceiro) === 'devolucao' ? 'devolucao' : 'saida';
+    try { recalcularResultado(r); } catch (e) { console.warn(e); }
+    renderResultadosValidacao();
+  }
+  toast(`CT-e ${r.cte.nCT} ${marcar ? 'marcado como devolução (prejuízo total)' : 'desmarcado — volta a seguir o sentido do trajeto'}${v.historicoId ? ' e salvo no Histórico' : ''}.`, 'success');
+  const novoIdx = (STATE.ultimaValidacao.resultados || []).findIndex(x => x.cte.chave === r.cte.chave);
+  if (novoIdx >= 0) abrirDetalheCte(novoIdx);
+}
+
 function abrirDetalheCte(idx) {
   const r = STATE.ultimaValidacao.resultados[idx];
   if (!r) return;
@@ -5709,7 +5732,11 @@ function abrirDetalheCte(idx) {
     if (r.cte.notasHerdadasDe) partes.unshift(`<strong class="text-ink-600">CT-e complementar</strong> do CT-e ${escapeHtml(String(r.cte.notasHerdadasDe))} — NF-e herdada dele`);
     partes.push(r.reposicao ? `<strong class="text-amber-700">REPOSIÇÃO</strong> — ${escapeHtml(r.obsFluxo || 'FLUXO')}` : '"FLUXO"/"REPOSIÇÃO" não encontrado nas observações da nota/CT-e');
     const tks = (r.ticketsCustas || []).filter(ticketTemCustas).map(t => `<div class="mt-1 text-violet-800">🎫 <strong>Custas transportadora</strong> — NF ${escapeHtml(t.nf)}: ${escapeHtml(t.custas || '—')} · ${escapeHtml(t.tipo || '—')} · ${escapeHtml(t.motivo || '—')} · status ${escapeHtml(t.status || '—')}${t.abertoEm ? ' · aberto em ' + escapeHtml(t.abertoEm.replace('T', ' ')) : ''}${t.nfCompra?.length ? ' · NF de compra ' + escapeHtml(t.nfCompra.join(', ')) : ''}</div>`).join('');
-    const botaoReentrega = `<div class="mt-1.5">É reentrega e o XML não diz? <button onclick="marcarComoReentrega(${idx})" title="Move este CT-e pra Reentrega (prejuízo total). Se informar o nº da NF no campo de vincular, ela é vinculada junto." class="ml-1 bg-white border border-ink-300 hover:bg-ink-100 text-ink-700 rounded px-2 py-0.5 text-[11px] font-semibold">Marcar como reentrega</button></div>`;
+    const btnCls = 'ml-1 bg-white border border-ink-300 hover:bg-ink-100 text-ink-700 rounded px-2 py-0.5 text-[11px] font-semibold';
+    const botaoDevolucao = r.devolucaoManual
+      ? `<button onclick="marcarComoDevolucao(${idx}, false)" title="Volta a tratar este CT-e pelo sentido do trajeto (saída/devolução automático)" class="${btnCls}">Desmarcar devolução</button>`
+      : r.tipoOperacao !== 'devolucao' ? `<button onclick="marcarComoDevolucao(${idx}, true)" title="Trata este CT-e como devolução (prejuízo total = valor do CT-e), pra transportadora que não emite o CT-e como devolução" class="${btnCls}">Marcar como devolução</button>` : '';
+    const botaoReentrega = `<div class="mt-1.5">É reentrega ou devolução e o XML não diz? <button onclick="marcarComoReentrega(${idx})" title="Move este CT-e pra Reentrega (prejuízo total). Se informar o nº da NF no campo de vincular, ela é vinculada junto." class="${btnCls}">Marcar como reentrega</button>${botaoDevolucao}${r.devolucaoManual ? ' <span class="text-amber-700 font-semibold">· devolução marcada manualmente</span>' : ''}</div>`;
     return `<div class="mt-1.5 text-[11px] text-ink-400 bg-ink-50 border border-ink-200 rounded-lg px-2.5 py-1.5">${partes.join(' · ')}${tks}${botaoReentrega}</div>`;
   })();
   const avisoReconciliacao = reconciliacao.temPendencia ? `
