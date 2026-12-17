@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-17-imp-repassado-pis-cofins';
+const APP_VERSION = '2026-12-17-imp-repassado-pis-cofins-b';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -3368,7 +3368,7 @@ async function processarArquivosTickets(arquivos, progressBoxId) {
 async function completarPesosCtesSalvos(ctes) {
   if (OFFLINE_MODE) return null;
   const porChave = {};
-  (ctes || []).forEach(c => { if (c.chave && (c.pesoReal != null || c.pesoBC != null || (c.ctesComplementados || []).length)) porChave[c.chave] = c; });
+  (ctes || []).forEach(c => { if (c.chave && (c.pesoReal != null || c.pesoBC != null || c.vTotTrib != null || (c.ctesComplementados || []).length)) porChave[c.chave] = c; });
   const chaves = Object.keys(porChave);
   if (!chaves.length) return null;
   const lotesChaves = {};
@@ -3393,6 +3393,8 @@ async function completarPesosCtesSalvos(ctes) {
       if ((novo.ctesComplementados || []).length && !(c.ctesComplementados || []).length) {
         c.tpCTe = novo.tpCTe ?? null; c.ctesComplementados = novo.ctesComplementados; mudou++;
       }
+      // total de tributos (ICMS + PIS/COFINS repassados) — salvo só a partir de 17/12
+      if (c.vTotTrib == null && novo.vTotTrib != null) { c.vTotTrib = novo.vTotTrib; mudou++; }
       // salvo antes de guardar os pesos/cubagem do XML: completa só essas informações (não muda o peso do cálculo)
       if ((!c.pesosXml && novo.pesosXml && novo.pesosXml.length) || (c.m3 === undefined && novo.m3 != null)) {
         if (!c.pesosXml && novo.pesosXml) c.pesosXml = novo.pesosXml;
