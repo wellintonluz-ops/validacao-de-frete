@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-17-imp-repassado-pis-cofins-b';
+const APP_VERSION = '2026-12-17-atualizar-dados-xml';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -3626,6 +3626,40 @@ async function atualizarNfesDoLote() {
     : semNfDepois ? `${semNfDepois} CT-e(s) continuam sem NF-e: a nota não está salva no sistema ou o XML do CT-e não referencia nenhuma nota (reimporte o XML do CT-e pra completar).` : 'Todas as NF-es casadas.', semNfDepois < semNfAntes ? 'success' : 'warn');
 }
 
+
+// "Atualizar dados dos XMLs": lê o .zip/XMLs dos CT-es do lote aberto, completa nos CT-es já
+// salvos o que faltava (pesos, m³, total de tributos, complementar) e recalcula o lote.
+async function atualizarDadosXmlDoLote(input) {
+  const arqs = input.files;
+  if (!arqs || !arqs.length) return;
+  const v = STATE.ultimaValidacao;
+  if (!v || !v.historicoId) { toast('Abra o lote pelo Histórico (ou salve a validação) antes de atualizar.', 'warn'); input.value = ''; return; }
+  try {
+    toast('Lendo os XMLs…', 'info');
+    const { ctes } = await readCtesFromZip(arqs, () => {});
+    input.value = '';
+    const doLote = new Set(['resultados', 'outrosFluxos', 'reentregas'].flatMap(k => (v[k] || []).map(x => x.cte && x.cte.chave)).filter(Boolean));
+    const alvo = ctes.filter(c => doLote.has(c.chave));
+    if (!alvo.length) { toast('Nenhum dos XMLs enviados é de CT-e deste lote.', 'warn'); return; }
+    const res = await completarPesosCtesSalvos(alvo);
+    // o lote aberto: completa direto em memória também (o helper só atualiza o que estava vazio)
+    const porChave = {}; alvo.forEach(c => { porChave[c.chave] = c; });
+    ['resultados', 'outrosFluxos', 'reentregas'].forEach(k => (v[k] || []).forEach(x => {
+      const n = x.cte && porChave[x.cte.chave]; if (!n) return;
+      ['vTotTrib', 'm3', 'pesoCubadoXml', 'tpCTe'].forEach(f => { if (x.cte[f] == null && n[f] != null) x.cte[f] = n[f]; });
+      if (!x.cte.pesosXml && n.pesosXml) x.cte.pesosXml = n.pesosXml;
+      if (!(x.cte.ctesComplementados || []).length && (n.ctesComplementados || []).length) x.cte.ctesComplementados = n.ctesComplementados;
+      if ((!(x.cte.pesoReal > 0) || x.cte.pesoRealFonte === 'nfe') && n.pesoReal != null) { x.cte.pesoReal = n.pesoReal; x.cte.pesoRealFonte = null; }
+      if (x.cte.pesoBC == null && n.pesoBC != null) x.cte.pesoBC = n.pesoBC;
+    }));
+    await recalcularLoteAtual(undefined, { silencioso: true });
+    toast(`${alvo.length} CT-e(s) do lote lidos dos XMLs${res && res.ctes ? `, ${res.ctes} completado(s)` : ''} — lote recalculado e salvo.`, 'success');
+  } catch (e) {
+    console.error(e); input.value = '';
+    toast('Não consegui atualizar com esses XMLs. Detalhe no console (F12).', 'error');
+  }
+}
+
 async function recalcularLoteAtual(loteParam, opts = {}) {
   // sem parâmetro (botão do lote aberto): recalcula o lote da tela. Com um lote: usado pelo
   // "Recalcular selecionadas" do Histórico, sem mexer na tela nem mostrar aviso por lote.
@@ -4457,6 +4491,8 @@ function renderResultadosValidacao() {
         <input type="file" id="folderNFeRes" webkitdirectory directory multiple class="hidden">
         <button id="btnImportarNFePasta" class="text-sm font-medium text-ink-600 hover:text-ink-800">(pasta)</button>
         <button id="btnRecalcular" title="Refaz o cálculo deste lote com o cadastro atual dos parceiros (tabelas, taxas, abrangência) e atualiza o Histórico — sem precisar subir os XMLs de novo" class="text-sm font-medium text-ink-600 hover:text-ink-800">Recalcular com cadastro atual</button>
+        <button onclick="$('#inpAtualizarXmlCte').click()" title="Sobe de novo o .zip (ou os XMLs) dos CT-es DESTE lote só pra completar o que versões antigas não guardavam (pesos, cubagem m³, total de tributos, CT-e complementar) e recalcula — não cria lote novo nem pede fatura" class="text-sm font-medium text-ink-600 hover:text-ink-800">Atualizar dados dos XMLs</button>
+        <input type="file" id="inpAtualizarXmlCte" accept=".zip,.xml" multiple class="hidden" onchange="atualizarDadosXmlDoLote(this)">
         <button onclick="atualizarNfesDoLote()" title="Busca de novo as notas fiscais já salvas no sistema e casa com os CT-es deste lote (inclusive CT-e complementar, que herda a NF-e do CT-e original) — sem precisar subir os XMLs de novo" class="text-sm font-medium text-ink-600 hover:text-ink-800">Atualizar NF-es</button>
         <button id="btnExportar" class="text-sm font-medium text-brand-600 hover:text-brand-700 flex items-center gap-1.5">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H8a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
