@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-17-atualizar-dados-xml';
+const APP_VERSION = '2026-12-17-imp-repassado-por-nome';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2349,11 +2349,21 @@ function calcularParceiro(cte, parceiro, abrangenciaIndex, enderecoConsulta = nu
 // Transportadora que repassa ICMS + PIS + COFINS num componente só (valor = vTotTrib do XML,
 // maior que o vICMS): devolve a alíquota de PIS/COFINS sobre a base sem ICMS, tirada do próprio
 // CT-e (ex: FRETEX 15,38 ICMS + 0,49 PIS + 2,25 COFINS = 18,12 → 2,74 ÷ (90,47 − 15,38) = 3,65%)
+function componenteImpostoRepassado(cte) {
+  const icms = Number(cte.vICMS) || 0, tot = Number(cte.vTotTrib);
+  const comps = cte.compsBrutos || [];
+  // 1º pelo total de tributos do XML; 2º pelo nome (IMP REPASSADO, IMPOSTO, TRIBUTOS, ICMS…) com
+  // valor um pouco acima do ICMS — o XML nem sempre traz o vTotTrib
+  return (tot > icms + 0.05 ? comps.find(c => Math.abs((c.valor || 0) - tot) <= 0.05) : null)
+    || comps.find(c => /(^|[^A-Z])(IMP|IMPOSTOS?|TRIBUTOS?|ICMS|PIS|COFINS)([^A-Z]|$)/.test(normalizaNomeComponente(c.nome))
+      && (c.valor || 0) > icms + 0.05 && (c.valor || 0) <= icms * 1.4 + 0.05) || null;
+}
 function repasseTributosCte(cte) {
-  const tot = Number(cte.vTotTrib), icms = Number(cte.vICMS) || 0, vt = Number(cte.vTPrest);
-  if (!(tot > icms + 0.05) || !(vt > icms)) return null;
-  const comp = (cte.compsBrutos || []).find(c => Math.abs((c.valor || 0) - tot) <= 0.05);
+  const icms = Number(cte.vICMS) || 0, vt = Number(cte.vTPrest);
+  if (!(icms > 0) || !(vt > icms)) return null;
+  const comp = componenteImpostoRepassado(cte);
   if (!comp) return null;
+  const tot = comp.valor;
   const pct = (tot - icms) / (vt - icms);
   if (!(pct > 0 && pct < 0.15)) return null;
   return { pct, valor: clamp2(tot - icms), nome: comp.nome };
@@ -4986,7 +4996,7 @@ function calcularReconciliacaoXml(r) {
   if (vICMS !== null && vICMS !== undefined) {
     let i = residuais.findIndex(c => Math.abs((c.valor || 0) - vICMS) <= 0.05);
     // repasse ICMS + PIS/COFINS num componente só (valor = total de tributos do CT-e)
-    if (i < 0 && r.cte.vTotTrib != null) i = residuais.findIndex(c => Math.abs((c.valor || 0) - r.cte.vTotTrib) <= 0.05);
+    if (i < 0) { const ci = componenteImpostoRepassado(r.cte); if (ci) i = residuais.findIndex(c => c.nome === ci.nome); }
     if (i >= 0) { componenteImposto = residuais[i]; residuais = residuais.filter((_, idx) => idx !== i); }
   }
 
@@ -5668,7 +5678,7 @@ function abrirDetalheCte(idx) {
 
   const rep = r.calc.repasseTributos || repasseTributosCte(r.cte);
   const explicacaoIcms = (rep && r.cte.pICMS != null && r.calc.subtotalCalculado != null)
-    ? `Imposto repassado = ICMS + PIS/COFINS (como no CT-e: ICMS ${fmtBRL(r.cte.vICMS)} + PIS/COFINS ${fmtBRL(rep.valor)} = ${fmtBRL(r.cte.vTotTrib)}). Calculado: subtotal ${fmtBRL(r.calc.subtotalCalculado)} ÷ ((1 − ${fmtNum(r.cte.pICMS,1)}% ICMS) × (1 − ${fmtNum(rep.pct * 100, 2)}% PIS/COFINS)) = ${fmtBRL(r.calc.totalCalculado)} de total, então imposto = total − subtotal = ${fmtBRL(icmsCalculado)}.`
+    ? `Imposto repassado = ICMS + PIS/COFINS (como no CT-e: ICMS ${fmtBRL(r.cte.vICMS)} + PIS/COFINS ${fmtBRL(rep.valor)} = ${fmtBRL(r.cte.vICMS + rep.valor)}). Calculado: subtotal ${fmtBRL(r.calc.subtotalCalculado)} ÷ ((1 − ${fmtNum(r.cte.pICMS,1)}% ICMS) × (1 − ${fmtNum(rep.pct * 100, 2)}% PIS/COFINS)) = ${fmtBRL(r.calc.totalCalculado)} de total, então imposto = total − subtotal = ${fmtBRL(icmsCalculado)}.`
     : (r.cte.pICMS != null && r.calc.subtotalCalculado != null)
     ? `ICMS "por dentro": subtotal calculado (${fmtBRL(r.calc.subtotalCalculado)}) ÷ (1 - ${fmtNum(r.cte.pICMS,1)}%) = ${fmtBRL(r.calc.totalCalculado)} de total, então ICMS = total - subtotal = ${fmtBRL(icmsCalculado)}.`
     : 'Imposto (ICMS) — não precisa de regra cadastrada, é calculado por fórmula (gross-up) sobre o subtotal dos outros componentes.';
