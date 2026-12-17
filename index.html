@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-16-filtros-selecionar-tudo';
+const APP_VERSION = '2026-12-17-imp-repassado-pis-cofins';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1334,6 +1334,9 @@ function parseCteXml(xmlString, fileName) {
     m3: qtds._m3 ?? qtds['M3'] ?? qtds['M³'] ?? (Object.entries(qtds).find(([k]) => /^(M3|M³|METROS? CUBICOS?|CUBAGEM)\b/.test(k.normalize('NFD').replace(/[\u0300-\u036f]/g, '')))?.[1]) ?? null,
 
     pICMS: xmlNum(icms00, 'pICMS') ?? buscarTagPorPrefixo(icms00, 'pICMS') ?? buscarTagEmQualquerLugar(infCte, 'pICMS') ?? buscarTagPorPrefixo(icmsWrapper, 'pICMS'),
+    // total de tributos do CT-e (ICMS + PIS + COFINS…) — algumas transportadoras (ex: FRETEX)
+    // repassam tudo num componente "IMP REPASSADO" = vTotTrib, não só o ICMS
+    vTotTrib: buscarTagEmQualquerLugar(infCte, 'vTotTrib'),
     vICMS: xmlNum(icms00, 'vICMS') ?? buscarTagPorPrefixo(icms00, 'vICMS') ?? buscarTagEmQualquerLugar(infCte, 'vICMS') ?? buscarTagPorPrefixo(icmsWrapper, 'vICMS'),
     vBC_ICMS: xmlNum(icms00, 'vBC') ?? buscarTagPorPrefixo(icms00, 'vBC') ?? buscarTagEmQualquerLugar(infCte, 'vBC') ?? buscarTagPorPrefixo(icmsWrapper, 'vBC'),
   };
@@ -2321,8 +2324,11 @@ function calcularParceiro(cte, parceiro, abrangenciaIndex, enderecoConsulta = nu
 
   let totalCalculado = null;
   const pICMS = cte.pICMS;
+  const repasse = repasseTributosCte(cte);
   if (pICMS !== null && pICMS !== undefined && pICMS < 100) {
-    totalCalculado = clamp2(subtotalCalculado / (1 - pICMS / 100));
+    // ICMS por dentro; se a transportadora repassa também PIS/COFINS (sobre a base sem ICMS),
+    // o gross-up inclui essa alíquota: total = subtotal ÷ ((1 − ICMS) × (1 − PIS/COFINS))
+    totalCalculado = clamp2(subtotalCalculado / ((1 - pICMS / 100) * (1 - (repasse ? repasse.pct : 0))));
   } else {
     totalCalculado = clamp2(subtotalCalculado);
   }
@@ -2336,7 +2342,21 @@ function calcularParceiro(cte, parceiro, abrangenciaIndex, enderecoConsulta = nu
     totalCalculado,
     pesoUsado: peso,
     isencaoCubagem: isencao || null,
+    repasseTributos: repasse || null,
   };
+}
+
+// Transportadora que repassa ICMS + PIS + COFINS num componente só (valor = vTotTrib do XML,
+// maior que o vICMS): devolve a alíquota de PIS/COFINS sobre a base sem ICMS, tirada do próprio
+// CT-e (ex: FRETEX 15,38 ICMS + 0,49 PIS + 2,25 COFINS = 18,12 → 2,74 ÷ (90,47 − 15,38) = 3,65%)
+function repasseTributosCte(cte) {
+  const tot = Number(cte.vTotTrib), icms = Number(cte.vICMS) || 0, vt = Number(cte.vTPrest);
+  if (!(tot > icms + 0.05) || !(vt > icms)) return null;
+  const comp = (cte.compsBrutos || []).find(c => Math.abs((c.valor || 0) - tot) <= 0.05);
+  if (!comp) return null;
+  const pct = (tot - icms) / (vt - icms);
+  if (!(pct > 0 && pct < 0.15)) return null;
+  return { pct, valor: clamp2(tot - icms), nome: comp.nome };
 }
 
 // Regra manual do parceiro: "isento de cubagem até X m³". Volume da carga = o m³ declarado
@@ -3415,7 +3435,7 @@ function trimResultadoParaHistorico(r) {
       xMunIni: r.cte.xMunIni, UFIni: r.cte.UFIni,
       remNome: r.cte.remNome, remCEP: r.cte.remCEP, remMun: r.cte.remMun, remUF: r.cte.remUF,
       vTPrest: r.cte.vTPrest, vCarga: r.cte.vCarga, pesoBC: r.cte.pesoBC, pesoReal: r.cte.pesoReal, pesoRealFonte: r.cte.pesoRealFonte || null, pesoCubadoXml: r.cte.pesoCubadoXml ?? null, pesosXml: r.cte.pesosXml || null, m3: r.cte.m3 ?? null,
-      pICMS: r.cte.pICMS, vICMS: r.cte.vICMS,
+      pICMS: r.cte.pICMS, vICMS: r.cte.vICMS, vTotTrib: r.cte.vTotTrib ?? null,
       comps: r.cte.comps, compsBrutos: r.cte.compsBrutos,
       notasFiscais: r.cte.notasFiscais,
       tpCTe: r.cte.tpCTe ?? null, ctesComplementados: r.cte.ctesComplementados || null, notasHerdadasDe: r.cte.notasHerdadasDe || null, nfVinculadaManual: !!r.cte.nfVinculadaManual,
@@ -4926,7 +4946,9 @@ function calcularReconciliacaoXml(r) {
   const vICMS = r.cte.vICMS;
   let componenteImposto = null;
   if (vICMS !== null && vICMS !== undefined) {
-    const i = residuais.findIndex(c => Math.abs((c.valor || 0) - vICMS) <= 0.05);
+    let i = residuais.findIndex(c => Math.abs((c.valor || 0) - vICMS) <= 0.05);
+    // repasse ICMS + PIS/COFINS num componente só (valor = total de tributos do CT-e)
+    if (i < 0 && r.cte.vTotTrib != null) i = residuais.findIndex(c => Math.abs((c.valor || 0) - r.cte.vTotTrib) <= 0.05);
     if (i >= 0) { componenteImposto = residuais[i]; residuais = residuais.filter((_, idx) => idx !== i); }
   }
 
@@ -5606,7 +5628,10 @@ function abrirDetalheCte(idx) {
   const subtotalDiverge = subtotalCobrado !== null && r.calc.subtotalCalculado !== null && r.calc.subtotalCalculado !== undefined
     && Math.abs(subtotalCobrado - r.calc.subtotalCalculado) > 0.05;
 
-  const explicacaoIcms = (r.cte.pICMS != null && r.calc.subtotalCalculado != null)
+  const rep = r.calc.repasseTributos || repasseTributosCte(r.cte);
+  const explicacaoIcms = (rep && r.cte.pICMS != null && r.calc.subtotalCalculado != null)
+    ? `Imposto repassado = ICMS + PIS/COFINS (como no CT-e: ICMS ${fmtBRL(r.cte.vICMS)} + PIS/COFINS ${fmtBRL(rep.valor)} = ${fmtBRL(r.cte.vTotTrib)}). Calculado: subtotal ${fmtBRL(r.calc.subtotalCalculado)} ÷ ((1 − ${fmtNum(r.cte.pICMS,1)}% ICMS) × (1 − ${fmtNum(rep.pct * 100, 2)}% PIS/COFINS)) = ${fmtBRL(r.calc.totalCalculado)} de total, então imposto = total − subtotal = ${fmtBRL(icmsCalculado)}.`
+    : (r.cte.pICMS != null && r.calc.subtotalCalculado != null)
     ? `ICMS "por dentro": subtotal calculado (${fmtBRL(r.calc.subtotalCalculado)}) ÷ (1 - ${fmtNum(r.cte.pICMS,1)}%) = ${fmtBRL(r.calc.totalCalculado)} de total, então ICMS = total - subtotal = ${fmtBRL(icmsCalculado)}.`
     : 'Imposto (ICMS) — não precisa de regra cadastrada, é calculado por fórmula (gross-up) sobre o subtotal dos outros componentes.';
 
