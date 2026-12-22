@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-17-marcar-devolucao';
+const APP_VERSION = '2026-12-22-taxa-acima-de-kg';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2200,6 +2200,15 @@ function getRegraValor(regra, campo, tarifaRow, fallback) {
   return n;
 }
 
+// "Só cobra acima de X kg" da regra; a TRANSOLIVEIRA (JOSE OSVALDO DE OLIVEIRA) tem a regra
+// combinada: até 100 kg não cobra Taxa CTRC — vale como padrão enquanto o campo não for preenchido
+function pesoMinimoDaRegra(regra, parceiro) {
+  if (regra.pesoMinimo != null && regra.pesoMinimo !== '') return Number(regra.pesoMinimo) || 0;
+  const nomeP = normalizaNomeParceiro((parceiro && (parceiro.nomeOriginal || parceiro.nome)) || '');
+  if (/TRANSOLIVEIRA|JOSE OSVALDO DE OLIVEIRA/.test(nomeP) && /^(TAXA )?CTRC$/.test(normalizaNomeComponente(regra.nome || ''))) return 100;
+  return 0;
+}
+
 function calcRegraAdicional(regra, ctx) {
   switch (regra.tipo) {
     case 'percentual_com_minimo': {
@@ -2291,6 +2300,13 @@ function calcularParceiro(cte, parceiro, abrangenciaIndex, enderecoConsulta = nu
   // com todas as taxas fixas E a TDA somadas — é assim que as transportadoras cobram
   // (ex: ARLETE 4,5% sobre 66,93 + TDA 30,00 = 4,36; antes saía 3,01 sem a TDA)
   const aplicarRegra = (regra) => {
+    // taxa que só vale acima de um peso (ex: TRANSOLIVEIRA — CTRC só acima de 100 kg)
+    const pesoMin = pesoMinimoDaRegra(regra, parceiro);
+    if (pesoMin > 0 && !((peso || 0) > pesoMin)) {
+      componentes.push({ nome: regra.nome, valor: 0, aplicavel: true, manual: false, tipo: regra.tipo,
+        explicacao: `Só cobra acima de ${fmtNum(pesoMin)} kg — peso ${fmtNum(peso || 0)} kg → esperado R$ 0,00.` });
+      return;
+    }
     const r = calcRegraAdicional(regra, ctx);
     componentes.push({ nome: regra.nome, valor: r.valor, aplicavel: r.aplicavel, manual: !!r.manual, tipo: regra.tipo, explicacao: r.explicacao });
     if (r.aplicavel && typeof r.valor === 'number') ctx.subtotalAtual += r.valor;
@@ -6417,6 +6433,10 @@ function renderCamposRegra(r, i) {
           <label class="flex items-center gap-1.5 text-ink-500"><input type="checkbox" ${chk(r.valorPorLinha)} onchange="atualizarRegraCampo(${i},'valorPorLinha',this.checked)"> valor varia por região</label>
         </div>
         ${r.tipo === 'lista_abrangencia' ? `<p class="text-[11px] text-ink-400 col-span-1">Aplica só quando a coluna "TDA" da abrangência tiver valor diferente de zero.</p>` : ''}
+        ${r.tipo === 'fixo_por_cte' ? `<div>
+          <label class="text-ink-500" title="Deixe vazio pra cobrar sempre. Ex: Taxa CTRC só acima de 100 kg">Só cobra acima de (kg)</label>
+          <input type="number" step="0.01" value="${r.pesoMinimo ?? ''}" placeholder="sempre" onchange="atualizarRegraCampo(${i},'pesoMinimo',this.value === '' ? null : parseFloat(this.value))" class="mt-1 w-full border border-ink-200 rounded-lg px-2 py-1.5">
+        </div>` : ''}
       </div>`;
   }
   if (r.tipo === 'percentual_sobre_subtotal') {
