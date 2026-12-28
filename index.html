@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-28-reposicao-fora-maior-menor';
+const APP_VERSION = '2026-12-28-peso-calculo-maior-vale';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1951,7 +1951,10 @@ function recalcularComCubagem(resultados, produtosMap) {
     // declarado — senão a diferença de arredondamento vira divergência de centavos em todo CT-e
     const pesoDecl = Number(r.cte.pesoBC);
     const tolPeso = Math.max(1, pesoNosso * 0.005);
-    const usaDeclarado = pesoDecl > 0 && Math.abs(pesoNosso - pesoDecl) <= tolPeso + 1e-9;
+    // peso de cálculo do CT-e MAIOR que o nosso cubado (ex: CDJ 134,40 × nosso 112,00) → a tabela
+    // é aplicada sobre o peso de cálculo do CT-e (regra combinada com o usuário em 28/12)
+    const declMaior = pesoDecl > 0 && pesoDecl > pesoNosso + 1e-9;
+    const usaDeclarado = pesoDecl > 0 && (declMaior || Math.abs(pesoNosso - pesoDecl) <= tolPeso + 1e-9);
     const pesoFinal = usaDeclarado ? pesoDecl : pesoNosso;
     r.pesoCubadoInfo = { ...infoCubagem, pesoFinal, pesoCalculadoProprio: pesoNosso, usouPesoDeclarado: usaDeclarado && Math.abs(pesoNosso - pesoDecl) > 1e-9, pesoDeclaradoCte: r.cte.pesoBC, pesoRealCte: r.cte.pesoReal ?? null, isentoCubagem, limiteIsencao: limiteIsencao || null };
 
@@ -5442,7 +5445,9 @@ function renderInfoCubagem(r) {
     <div class="mt-1.5 text-[11px] ${cls} border rounded-lg px-2.5 py-1.5">
       ${divergePeso ? '⚠ ' : ''}Cubagem própria: ${info.itensComDimensao} de ${info.totalItens} item(ns) da NF-e com dimensão cadastrada → volume total ${fmtNum(info.volumeTotalM3, 3)} m³ × fator ${fmtNum(info.fatorCubagem)} = peso cubado ${fmtBRL(info.pesoCubado).replace('R$','')}kg. Peso real: ${fmtNum(r.cte.pesoReal ?? 0)}kg${r.cte.pesoRealFonte === 'nfe' ? ' (peso bruto da NF-e — o CT-e não trouxe peso)' : ''}. <strong>Peso usado: ${fmtNum(info.pesoFinal)}kg</strong> (o maior entre os dois)${declarado != null ? `, contra ${fmtNum(declarado)}kg que a transportadora declarou no CT-e` : ''}.
       ${info.semDimensao.length ? `<br>${info.semDimensao.length} produto(s) sem dimensão cadastrada na planilha: ${info.semDimensao.slice(0,5).map(s=>escapeHtml(s)).join(', ')}${info.semDimensao.length>5?'…':''}` : ''}
-      ${info.usouPesoDeclarado ? `<br>Nosso peso (${fmtNum(info.pesoCalculadoProprio)} kg) ficou a ${fmtNum(Math.abs(info.pesoCalculadoProprio - info.pesoFinal))} kg do declarado no CT-e — dentro da tolerância de arredondamento (até 1 kg ou 0,5%), então o cálculo usou o peso do CT-e (${fmtNum(info.pesoFinal)} kg).` : ''}
+      ${info.usouPesoDeclarado ? (info.pesoFinal > info.pesoCalculadoProprio + Math.max(1, info.pesoCalculadoProprio * 0.005)
+        ? `<br><strong>Peso de cálculo do CT-e (${fmtNum(info.pesoFinal)} kg) é maior que o nosso (${fmtNum(info.pesoCalculadoProprio)} kg) → a tabela foi aplicada sobre o peso de cálculo do CT-e.</strong>`
+        : `<br>Nosso peso (${fmtNum(info.pesoCalculadoProprio)} kg) ficou a ${fmtNum(Math.abs(info.pesoCalculadoProprio - info.pesoFinal))} kg do declarado no CT-e — dentro da tolerância de arredondamento (até 1 kg ou 0,5%), então o cálculo usou o peso do CT-e (${fmtNum(info.pesoFinal)} kg).`) : ''}
       ${apontaErroTaxa ? `<br><strong>⚠ O peso bate certinho com o CT-e — a diferença no Frete Peso não é por peso errado, é a taxa/faixa de excedente que não confere com a tabela negociada.</strong>` : ''}
     </div>`;
 }
