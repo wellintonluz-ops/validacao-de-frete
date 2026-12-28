@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-28-peso-calculo-maior-vale';
+const APP_VERSION = '2026-12-28-alerta-fator-cubagem';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -4857,7 +4857,7 @@ function renderTabelaResultados(lista, filtro) {
                 <td class="px-4 py-3 text-right num text-ink-700">${r.valorFreteCliente != null ? fmtBRL(r.valorFreteCliente) : '<span class="text-ink-300">sem NF-e</span>'}${r.qtdNotasCte > 1 ? `<div class="text-[10px] ${r.qtdNotasComFrete < r.qtdNotasCte ? 'text-amber-600 font-semibold' : 'text-ink-400'}" title="${r.qtdNotasComFrete < r.qtdNotasCte ? 'Falta o frete do cliente de alguma nota deste CT-e — importe o XML da NF-e ou a planilha' : 'Soma do frete de todas as notas do CT-e'}">${r.qtdNotasComFrete || 0}/${r.qtdNotasCte} NFs</div>` : ''}</td>
                 <td class="px-4 py-3 text-right num font-semibold ${r.divergenciaCliente == null ? 'text-ink-300' : margemClienteEfetiva(r) < 0 ? 'text-red-600' : 'text-emerald-600'}" ${zeraMargem(r) && r.divergenciaCliente ? `title="Analisado como ${rotuloClassif(r)} — margem original ${fmtBRL(r.divergenciaCliente)} considerada R$ 0,00"` : ''}>${r.divergenciaCliente != null ? (zeraMargem(r) && r.divergenciaCliente ? `${fmtBRL(0)} <span class="line-through text-ink-300 font-normal text-[11px]">${fmtBRL(r.divergenciaCliente)}</span>` : (r.divergenciaCliente>0?'+':'') + fmtBRL(r.divergenciaCliente)) : '—'}</td>
               `) : ''}
-              <td class="px-4 py-3">${r.tabelaAlternativa ? `<span title="Calculado com a tabela em rascunho: ${escapeHtml(r.tabelaAlternativa.nome)}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200 mr-1">TABELA ANTIGA</span>` : ''}${statusBadge(r.calc.status)}${calcularReconciliacaoXml(r).temPendencia ? ' <span title="Existe cobrança no XML que nenhuma regra cadastrada reconhece" class="text-[11px] font-medium px-1.5 py-0.5 rounded-full border bg-red-50 text-red-700 border-red-200">$ não cadastrado</span>' : ''}${badgeAnalise(r)}${badgeTickets(r)}</td>
+              <td class="px-4 py-3">${r.tabelaAlternativa ? `<span title="Calculado com a tabela em rascunho: ${escapeHtml(r.tabelaAlternativa.nome)}" class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200 mr-1">TABELA ANTIGA</span>` : ''}${statusBadge(r.calc.status)}${calcularReconciliacaoXml(r).temPendencia ? ' <span title="Existe cobrança no XML que nenhuma regra cadastrada reconhece" class="text-[11px] font-medium px-1.5 py-0.5 rounded-full border bg-red-50 text-red-700 border-red-200">$ não cadastrado</span>' : ''}${badgeFatorCubagem(r)}${badgeAnalise(r)}${badgeTickets(r)}</td>
               <td class="px-4 py-3 text-right">
                 <button onclick="abrirDetalheCte(${resultadoIndexGlobal(r)})" class="text-xs text-brand-600 hover:text-brand-700 font-medium">Detalhes</button>
               </td>
@@ -5448,6 +5448,7 @@ function renderInfoCubagem(r) {
       ${info.usouPesoDeclarado ? (info.pesoFinal > info.pesoCalculadoProprio + Math.max(1, info.pesoCalculadoProprio * 0.005)
         ? `<br><strong>Peso de cálculo do CT-e (${fmtNum(info.pesoFinal)} kg) é maior que o nosso (${fmtNum(info.pesoCalculadoProprio)} kg) → a tabela foi aplicada sobre o peso de cálculo do CT-e.</strong>`
         : `<br>Nosso peso (${fmtNum(info.pesoCalculadoProprio)} kg) ficou a ${fmtNum(Math.abs(info.pesoCalculadoProprio - info.pesoFinal))} kg do declarado no CT-e — dentro da tolerância de arredondamento (até 1 kg ou 0,5%), então o cálculo usou o peso do CT-e (${fmtNum(info.pesoFinal)} kg).`) : ''}
+      ${(() => { const f = fatorCubagemCte(r); return f && f.acima ? `<br><strong class="text-orange-700">⚠ A transportadora usou fator de cubagem ${fmtNum(f.fatorCte, 0)} (${fmtNum(f.cub)} kg ÷ ${fmtNum(f.m3, 4)} m³), maior que o fator ${fmtNum(f.fatorCad, 0)} do cadastro. Com o fator do cadastro, o cubado seria ${fmtNum(clamp2(f.m3 * f.fatorCad))} kg.</strong>` : ''; })()}
       ${apontaErroTaxa ? `<br><strong>⚠ O peso bate certinho com o CT-e — a diferença no Frete Peso não é por peso errado, é a taxa/faixa de excedente que não confere com a tabela negociada.</strong>` : ''}
     </div>`;
 }
@@ -5530,6 +5531,7 @@ function explicacaoCobradoFretePeso(r, valorCobrado) {
   } else {
     linhas.push('Cubagem da transportadora: o CT-e não informa m³ nem peso cubado.');
   }
+  { const fc = fatorCubagemCte(r); if (fc && fc.acima) linhas.push(`⚠ Fator de cubagem usado pela transportadora: ${fmtNum(fc.fatorCte, 0)} — maior que o fator ${fmtNum(fc.fatorCad, 0)} do cadastro (com o do cadastro: ${fmtNum(clamp2(fc.m3 * fc.fatorCad))} kg).`); }
   if (r.pesoCubadoInfo && r.pesoCubadoInfo.volumeTotalM3 != null && !r.pesoCubadoInfo.semCubagem) {
     const ic = r.pesoCubadoInfo;
     linhas.push(`Nossa cubagem (produtos da NF-e): ${fmtNum(ic.volumeTotalM3, 3)} m³ × fator ${fmtNum(ic.fatorCubagem)} = ${fmtNum(ic.pesoCubado)} kg cubado.`);
@@ -5674,6 +5676,28 @@ async function marcarComoReposicao(idx, valor) {
   toast(`CT-e ${r.cte.nCT}: ${valor === true ? 'marcado como reposição (prejuízo total)' : valor === false ? 'marcado como NÃO reposição' : 'reposição volta a seguir o XML/planilha'}${v.historicoId ? ' — salvo no Histórico' : ''}.`, 'success');
   const novoIdx = (STATE.ultimaValidacao.resultados || []).findIndex(x => x.cte.chave === r.cte.chave);
   if (novoIdx >= 0) abrirDetalheCte(novoIdx);
+}
+
+
+// Fator de cubagem que a transportadora usou no CT-e = peso cubado ÷ m³ (ou peso de cálculo
+// ÷ m³, quando ele é maior que o peso real). Compara com o fator do cadastro.
+function fatorCubagemCte(r) {
+  const cte = r.cte || {};
+  const m3 = Number(cte.m3);
+  if (!(m3 > 0)) return null;
+  const cub = cte.pesoCubadoXml > 0 ? cte.pesoCubadoXml
+    : (cte.pesoBC > 0 && cte.pesoBC > (cte.pesoReal || 0) + 0.01 ? cte.pesoBC : null);
+  if (!cub) return null;
+  const cad = (STATE.parceiros || []).find(x => !x.rascunho && r.parceiro && x.id === r.parceiro.id);
+  const p = parceiroCalculo(cad ? { ...r, parceiro: cad } : r) || {};
+  const fatorCad = Number(p.fatorCubagem) || null;
+  const fatorCte = cub / m3;
+  return { fatorCte, fatorCad, m3, cub, acima: !!fatorCad && fatorCte > fatorCad * 1.01 + 0.5 };
+}
+function badgeFatorCubagem(r) {
+  const f = fatorCubagemCte(r);
+  if (!f || !f.acima) return '';
+  return ` <span title="A transportadora cubou com fator ${fmtNum(f.fatorCte, 0)} (${fmtNum(f.cub)} kg ÷ ${fmtNum(f.m3, 4)} m³), maior que o fator ${fmtNum(f.fatorCad, 0)} do cadastro" class="text-[11px] font-medium px-1.5 py-0.5 rounded-full border bg-orange-50 text-orange-700 border-orange-200">fator cubagem ${fmtNum(f.fatorCte, 0)} › ${fmtNum(f.fatorCad, 0)}</span>`;
 }
 
 function abrirDetalheCte(idx) {
