@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-22-taxa-acima-de-kg';
+const APP_VERSION = '2026-12-28-marcar-reposicao';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -1765,7 +1765,7 @@ function aplicarPlanilhaNosItens(itens, mapa) {
     const comPedido = notasPlan.find(p => p.nota.pedido);
     if (comPedido) x.pedido = comPedido.nota.pedido;
     const comFluxo = notasPlan.find(p => p.nota.fluxo);
-    if (comFluxo && 'cobrado' in x) { x.reposicao = true; x.obsFluxo = x.obsFluxo || comFluxo.nota.obsFluxo || 'FLUXO (planilha de notas)'; }
+    if (comFluxo && 'cobrado' in x && x.reposicaoManual !== false) { x.reposicao = true; x.obsFluxo = x.obsFluxo || comFluxo.nota.obsFluxo || 'FLUXO (planilha de notas)'; }
     if (notasPlan.some(p => 'fluxo' in p.nota) && 'cobrado' in x) x.notaSemObs = false; // planilha com observações lidas também vale como conferida
     if ('cobrado' in x) {
       // cada nota do CT-e sem frete vindo do XML da NF-e recebe o frete da planilha
@@ -1879,6 +1879,9 @@ function enriquecerComNotasFiscais(resultados, nfes) {
     r.notaSemObs = !fluxoNota && nfesEncontradas.some(n => !('fluxo' in n) && !(n.chave in memFluxo));
     r.reposicao = fluxoNota || !!r.reposicaoCte;
     r.obsFluxo = fluxoNota ? (notaComFluxo.obsFluxo || memFluxo[notaComFluxo.chave] || 'FLUXO') : (r.reposicaoCte ? r.obsFluxo : null);
+    // marcado na mão pelo usuário (botão no detalhe do CT-e) vale sobre o que veio do XML/planilha
+    if (r.reposicaoManual === true) { r.reposicao = true; r.obsFluxo = r.obsFluxo || 'Reposição marcada manualmente'; }
+    else if (r.reposicaoManual === false) { r.reposicao = false; r.obsFluxo = null; }
     if (!r.reposicao) r.freteNfOriginal = null;
     aplicarRegraReposicao(r);
   });
@@ -3497,6 +3500,7 @@ function trimResultadoParaHistorico(r) {
     pesoCubadoInfo: r.pesoCubadoInfo ? { ...r.pesoCubadoInfo, semDimensao: (r.pesoCubadoInfo.semDimensao || []).slice(0, 10) } : null,
     itensNFe: r._itensNFe ? r._itensNFe.map(i => ({ cProd: i.cProd, qCom: i.qCom })) : null,
     reposicao: !!r.reposicao,
+    reposicaoManual: r.reposicaoManual ?? null,
     reposicaoCte: !!r.reposicaoCte,
     freteNfOriginal: r.freteNfOriginal ?? null,
     obsFluxo: r.obsFluxo ?? null,
@@ -5258,6 +5262,7 @@ function montarRevisao(r, classificacoes, observacao, desconsiderados) {
     vencimentoFatura: (STATE.ultimaValidacao && STATE.ultimaValidacao.vencimentoFatura) || existente?.vencimentoFatura || null,
     tabelaUsada: r.tabelaAlternativa ? r.tabelaAlternativa.nome : null,
     reposicao: !!r.reposicao,
+    reposicaoManual: r.reposicaoManual ?? null,
     componentesDesconsiderados: desc,
     classificacoes,
     classificacao: classificacoes[0],          // compatibilidade: a primeira
@@ -5648,6 +5653,24 @@ async function marcarComoDevolucao(idx, marcar) {
   if (novoIdx >= 0) abrirDetalheCte(novoIdx);
 }
 
+
+// Reposição quando o XML/planilha não traz FLUXO/REPOSIÇÃO (ou traz por engano):
+// true = é reposição, false = não é, null = volta ao automático. Vale em todo recálculo.
+async function marcarComoReposicao(idx, valor) {
+  const v = STATE.ultimaValidacao;
+  const r = v && v.resultados[idx];
+  if (!r) return;
+  r.reposicaoManual = valor;
+  if (valor === true) { r.reposicao = true; r.obsFluxo = r.obsFluxo || 'Reposição marcada manualmente'; }
+  else if (valor === false) { r.reposicao = false; r.obsFluxo = null; }
+  document.querySelectorAll('[data-detalhe-cte]').forEach(m => m.remove());
+  if (v.historicoId) await recalcularLoteAtual(undefined, { silencioso: true });
+  else renderResultadosValidacao();
+  toast(`CT-e ${r.cte.nCT}: ${valor === true ? 'marcado como reposição (prejuízo total)' : valor === false ? 'marcado como NÃO reposição' : 'reposição volta a seguir o XML/planilha'}${v.historicoId ? ' — salvo no Histórico' : ''}.`, 'success');
+  const novoIdx = (STATE.ultimaValidacao.resultados || []).findIndex(x => x.cte.chave === r.cte.chave);
+  if (novoIdx >= 0) abrirDetalheCte(novoIdx);
+}
+
 function abrirDetalheCte(idx) {
   const r = STATE.ultimaValidacao.resultados[idx];
   if (!r) return;
@@ -5752,7 +5775,10 @@ function abrirDetalheCte(idx) {
     const botaoDevolucao = r.devolucaoManual
       ? `<button onclick="marcarComoDevolucao(${idx}, false)" title="Volta a tratar este CT-e pelo sentido do trajeto (saída/devolução automático)" class="${btnCls}">Desmarcar devolução</button>`
       : r.tipoOperacao !== 'devolucao' ? `<button onclick="marcarComoDevolucao(${idx}, true)" title="Trata este CT-e como devolução (prejuízo total = valor do CT-e), pra transportadora que não emite o CT-e como devolução" class="${btnCls}">Marcar como devolução</button>` : '';
-    const botaoReentrega = `<div class="mt-1.5">É reentrega ou devolução e o XML não diz? <button onclick="marcarComoReentrega(${idx})" title="Move este CT-e pra Reentrega (prejuízo total). Se informar o nº da NF no campo de vincular, ela é vinculada junto." class="${btnCls}">Marcar como reentrega</button>${botaoDevolucao}${r.devolucaoManual ? ' <span class="text-amber-700 font-semibold">· devolução marcada manualmente</span>' : ''}</div>`;
+    const botaoReposicao = r.reposicao
+      ? `<button onclick="marcarComoReposicao(${idx}, ${r.reposicaoManual === true ? 'null' : 'false'})" title="${r.reposicaoManual === true ? 'Tira a marcação manual — volta a seguir o XML/planilha' : 'Não é reposição: deixa de tratar como prejuízo total'}" class="${btnCls}">${r.reposicaoManual === true ? 'Desmarcar reposição' : 'Não é reposição'}</button>`
+      : `<button onclick="marcarComoReposicao(${idx}, true)" title="Trata como reposição (margem = prejuízo total), quando o XML/planilha não traz FLUXO/REPOSIÇÃO" class="${btnCls}">Marcar como reposição</button>${r.reposicaoManual === false ? ` <button onclick="marcarComoReposicao(${idx}, null)" class="${btnCls}">Voltar ao automático</button>` : ''}`;
+    const botaoReentrega = `<div class="mt-1.5">É reentrega, devolução ou reposição e o XML não diz? <button onclick="marcarComoReentrega(${idx})" title="Move este CT-e pra Reentrega (prejuízo total). Se informar o nº da NF no campo de vincular, ela é vinculada junto." class="${btnCls}">Marcar como reentrega</button>${botaoDevolucao}${botaoReposicao}${r.devolucaoManual ? ' <span class="text-amber-700 font-semibold">· devolução marcada manualmente</span>' : ''}${r.reposicaoManual === true ? ' <span class="text-amber-700 font-semibold">· reposição marcada manualmente</span>' : r.reposicaoManual === false ? ' <span class="text-amber-700 font-semibold">· marcado como não reposição</span>' : ''}</div>`;
     return `<div class="mt-1.5 text-[11px] text-ink-400 bg-ink-50 border border-ink-200 rounded-lg px-2.5 py-1.5">${partes.join(' · ')}${tks}${botaoReentrega}</div>`;
   })();
   const avisoReconciliacao = reconciliacao.temPendencia ? `
