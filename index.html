@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-28-marcar-reposicao';
+const APP_VERSION = '2026-12-28-reposicao-fora-maior-menor';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -3525,8 +3525,8 @@ function montarRegistroHistorico(nomeLote, v) {
   const { resultados, semParceiro = [], outrosFluxos = [], reentregas = [], duplicadosIgnorados = 0 } = v;
   const tol = 0.05;
   // devolução/reentrega ficam só na aba própria delas — não contam aqui, pra não duplicar
-  const maior = resultados.filter(r => !divergenciaPrejuizoTotal(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) > tol);
-  const menor = resultados.filter(r => !divergenciaPrejuizoTotal(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) < -tol);
+  const maior = resultados.filter(r => !divergenciaPrejuizoTotal(r) && !ehReposicao(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) > tol);
+  const menor = resultados.filter(r => !divergenciaPrejuizoTotal(r) && !ehReposicao(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) < -tol);
   const devolucoesResultados = resultados.filter(r => r.tipoOperacao === 'devolucao');
   const reposicoesResultados = resultados.filter(ehReposicao);
   const resumoFin = calcularResumoFinanceiro(resultados, reentregas, semParceiro, outrosFluxos);
@@ -4484,8 +4484,8 @@ function renderResultadosValidacao() {
   // devolução/reversa tem aba própria (prejuízo total) — não conta em nenhuma outra, pra
   // não aparecer duplicada em "cobrado a maior/menor" etc. (reentrega já nem entra em
   // "resultados", então nunca aparecia nessas abas mesmo)
-  const maior = resultados.filter(r => !divergenciaPrejuizoTotal(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) > tol);
-  const menor = resultados.filter(r => !divergenciaPrejuizoTotal(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) < -tol);
+  const maior = resultados.filter(r => !divergenciaPrejuizoTotal(r) && !ehReposicao(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) > tol);
+  const menor = resultados.filter(r => !divergenciaPrejuizoTotal(r) && !ehReposicao(r) && divergenciaEfetiva(r) !== null && divergenciaEfetiva(r) < -tol);
   const revisao = resultados.filter(r => !divergenciaPrejuizoTotal(r) && (r.calc.status === 'REVISAO_MANUAL' || r.calc.status === 'SEM_TARIFA' || r.calc.status === 'SEM_ABRANGENCIA'));
   const ok = resultados.filter(r => !divergenciaPrejuizoTotal(r) && divergenciaEfetiva(r) !== null && Math.abs(divergenciaEfetiva(r)) <= tol && (r.calc.status === 'OK' || analisadoSemErro(r)));
   const devolucoes = resultados.filter(r => r.tipoOperacao === 'devolucao');
@@ -5775,9 +5775,9 @@ function abrirDetalheCte(idx) {
     const botaoDevolucao = r.devolucaoManual
       ? `<button onclick="marcarComoDevolucao(${idx}, false)" title="Volta a tratar este CT-e pelo sentido do trajeto (saída/devolução automático)" class="${btnCls}">Desmarcar devolução</button>`
       : r.tipoOperacao !== 'devolucao' ? `<button onclick="marcarComoDevolucao(${idx}, true)" title="Trata este CT-e como devolução (prejuízo total = valor do CT-e), pra transportadora que não emite o CT-e como devolução" class="${btnCls}">Marcar como devolução</button>` : '';
-    const botaoReposicao = r.reposicao
-      ? `<button onclick="marcarComoReposicao(${idx}, ${r.reposicaoManual === true ? 'null' : 'false'})" title="${r.reposicaoManual === true ? 'Tira a marcação manual — volta a seguir o XML/planilha' : 'Não é reposição: deixa de tratar como prejuízo total'}" class="${btnCls}">${r.reposicaoManual === true ? 'Desmarcar reposição' : 'Não é reposição'}</button>`
-      : `<button onclick="marcarComoReposicao(${idx}, true)" title="Trata como reposição (margem = prejuízo total), quando o XML/planilha não traz FLUXO/REPOSIÇÃO" class="${btnCls}">Marcar como reposição</button>${r.reposicaoManual === false ? ` <button onclick="marcarComoReposicao(${idx}, null)" class="${btnCls}">Voltar ao automático</button>` : ''}`;
+    const botaoReposicao = r.reposicaoManual === true
+      ? `<button onclick="marcarComoReposicao(${idx}, null)" title="Tira a marcação manual — volta a seguir o XML/planilha" class="${btnCls}">Desmarcar reposição</button>`
+      : r.reposicao ? '' : `<button onclick="marcarComoReposicao(${idx}, true)" title="Trata como reposição (margem = prejuízo total), quando o XML/planilha não traz FLUXO/REPOSIÇÃO" class="${btnCls}">Marcar como reposição</button>${r.reposicaoManual === false ? ` <button onclick="marcarComoReposicao(${idx}, null)" class="${btnCls}">Voltar ao automático</button>` : ''}`;
     const botaoReentrega = `<div class="mt-1.5">É reentrega, devolução ou reposição e o XML não diz? <button onclick="marcarComoReentrega(${idx})" title="Move este CT-e pra Reentrega (prejuízo total). Se informar o nº da NF no campo de vincular, ela é vinculada junto." class="${btnCls}">Marcar como reentrega</button>${botaoDevolucao}${botaoReposicao}${r.devolucaoManual ? ' <span class="text-amber-700 font-semibold">· devolução marcada manualmente</span>' : ''}${r.reposicaoManual === true ? ' <span class="text-amber-700 font-semibold">· reposição marcada manualmente</span>' : r.reposicaoManual === false ? ' <span class="text-amber-700 font-semibold">· marcado como não reposição</span>' : ''}</div>`;
     return `<div class="mt-1.5 text-[11px] text-ink-400 bg-ink-50 border border-ink-200 rounded-lg px-2.5 py-1.5">${partes.join(' · ')}${tks}${botaoReentrega}</div>`;
   })();
