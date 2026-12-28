@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-28-tda-da-abrangencia';
+const APP_VERSION = '2026-12-28-prazo-entrega-nao-e-tda';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -4958,7 +4958,8 @@ function renderAbrangenciaUsada(r) {
 // são a mesma coisa (ad valorem), mas nenhuma tentativa anterior enxerga isso sozinha.
 const GRUPOS_SINONIMOS_COMPONENTE = [
   ['ADV', 'FRETE VALOR', 'AD VALOREM', 'ADVALOREM', 'AD-VALOREM'],
-  ['TDA', 'ENTREGA', 'DIFICIL ACESSO', 'TAXA DE DIFICIL ACESSO', 'TAXA DIFICIL ACESSO'],
+  // ("ENTREGA" sozinho saiu daqui: fazia "PRAZO DE ENTREGA" pegar o valor da TDA do XML)
+  ['TDA', 'DIFICIL ACESSO', 'TAXA DE DIFICIL ACESSO', 'TAXA DIFICIL ACESSO'],
   ['TDE', 'TAXA DE DIFICIL ENTREGA', 'TAXA DIFICIL ENTREGA', 'DIFICIL ENTREGA'],
   ['DESPACHO', 'TAXA DE DESPACHO', 'TX DESPACHO', 'TAXA DESPACHO'],
   ['TAS', 'TAXA ADICIONAL DE SERVICO', 'TAXA ADICIONAL SERVICO'],
