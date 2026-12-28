@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-28-alerta-fator-cubagem';
+const APP_VERSION = '2026-12-28-tda-da-abrangencia';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2313,7 +2313,14 @@ function calcularParceiro(cte, parceiro, abrangenciaIndex, enderecoConsulta = nu
         explicacao: `Só cobra acima de ${fmtNum(pesoMin)} kg — peso ${fmtNum(peso || 0)} kg → esperado R$ 0,00.` });
       return;
     }
-    const r = calcRegraAdicional(regra, ctx);
+    let r = calcRegraAdicional(regra, ctx);
+    // regra de TDA cadastrada com valor fixo/zerado ou da grade, mas a abrangência do parceiro tem
+    // TDA pra essa faixa de CEP: vale o valor da abrangência (é onde a TDA é negociada por CEP)
+    const nomeRg = normalizaNomeComponente(regra.nome || '');
+    const tdaAbr = abrRow ? Number(abrRow.tda) || 0 : 0;
+    if (regra.tipo !== 'lista_abrangencia' && (/^TDA\b/.test(nomeRg) || nomeRg.includes('DIFICIL ACESSO')) && tdaAbr > 0 && !(r.valor > 0) && !r.manual) {
+      r = { valor: clamp2(tdaAbr), aplicavel: true, explicacao: `TDA da abrangência: a faixa de CEP ${abrRow.cidade ? abrRow.cidade + ' ' : ''}(${abrRow.cepIni}–${abrRow.cepFim}) tem TDA de ${fmtBRL(tdaAbr)} → valor esperado (a regra "${regra.nome}" cadastrada dava ${fmtBRL(r.valor || 0)}).` };
+    }
     componentes.push({ nome: regra.nome, valor: r.valor, aplicavel: r.aplicavel, manual: !!r.manual, tipo: regra.tipo, explicacao: r.explicacao });
     if (r.aplicavel && typeof r.valor === 'number') ctx.subtotalAtual += r.valor;
   };
