@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-29-filtro-status';
+const APP_VERSION = '2026-12-29-recalcular-tabela-lote-reaberto';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -2445,6 +2445,14 @@ function parceiroCalculo(r) {
     const alt = (STATE.parceiros || []).find(p => p.id === r.tabelaAlternativa.id);
     if (alt) return alt;
   }
+  // lote reaberto pelo Histórico guarda só {id, nome} do parceiro: troca pelo cadastro completo
+  // (sem isso o recálculo parava em silêncio — "Recalcular com esta tabela" não fazia nada)
+  if (r && r.parceiro && !r.parceiro.motor) {
+    const lista = STATE.parceiros || [];
+    const cad = lista.find(x => !x.rascunho && x.id === r.parceiro.id)
+      || lista.find(x => !x.rascunho && normalizaNomeParceiro(x.nome) === normalizaNomeParceiro(nomeOriginalParceiro(r.parceiro)));
+    if (cad) { r.parceiro = cad; return cad; }
+  }
   return r.parceiro;
 }
 function recalcularResultado(r) {
@@ -2464,12 +2472,19 @@ function recalcularResultado(r) {
 async function aplicarTabelaAosCtes(lista, idTabela) {
   const tabela = idTabela ? (STATE.parceiros || []).find(p => p.id === idTabela) : null;
   let aplicados = 0, ignorados = 0;
+  let semCadastro = 0;
   lista.forEach(r => {
-    if (tabela && normalizaNomeParceiro(tabela.rascunhoDe || '') !== normalizaNomeParceiro(nomeOriginalParceiro(r.parceiro))) { ignorados++; return; }
-    r.tabelaAlternativa = tabela ? { id: tabela.id, nome: tabela.nome } : null;
+    const nomeR = normalizaNomeParceiro(nomeOriginalParceiro(r.parceiro));
+    const mesmaTransp = !tabela || normalizaNomeParceiro(tabela.rascunhoDe || '') === nomeR
+      || (!tabela.rascunho && (tabela.id === (r.parceiro && r.parceiro.id) || normalizaNomeParceiro(tabela.nome) === nomeR));
+    if (!mesmaTransp) { ignorados++; return; }
+    r.tabelaAlternativa = (tabela && tabela.rascunho) ? { id: tabela.id, nome: tabela.nome } : null;
+    const p = parceiroCalculo(r);
+    if (!p || !p.motor) { semCadastro++; return; }
     recalcularResultado(r);
     aplicados++;
   });
+  if (semCadastro) toast(`${semCadastro} CT-e(s) não recalculado(s): a transportadora não foi encontrada no cadastro de parceiros.`, 'warn');
   const v = STATE.ultimaValidacao;
   renderResultadosValidacao();
   if (aplicados && v && v.historicoId) {
