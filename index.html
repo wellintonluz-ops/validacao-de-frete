@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-29-recalcular-tabela-lote-reaberto';
+const APP_VERSION = '2026-12-29-abrangencia-uf-cidade-invertida';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -7192,7 +7192,12 @@ function confirmarImportacao() {
       regiao: (l.regiao || '').toString().trim(),
       tda: parseFloat(l.tda) || 0,
       prazo: parseFloat(l.prazo) || null,
-    })).filter(a => a.uf && !isNaN(a.cepIni) && !isNaN(a.cepFim));
+    })).map(a => {
+      // planilha com UF e cidade em colunas trocadas (ex: CDJ 29/12 — UF "SANTAREM", cidade "PA"):
+      // corrige sozinho quando a "UF" não é sigla e a "cidade" é
+      if (!UFS_BR.has(a.uf) && UFS_BR.has(String(a.cidade).toUpperCase())) return { ...a, uf: String(a.cidade).toUpperCase(), cidade: a.uf };
+      return a;
+    }).filter(a => a.uf && !isNaN(a.cepIni) && !isNaN(a.cepFim));
 
     if (novas.length === 0) {
       const semUf = linhas.filter(l => !((l.uf||'').toString().trim())).length;
