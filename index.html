@@ -210,7 +210,7 @@ tailwind.config = {
 // ---------------------------------------------------------------------
 // Versão deste arquivo — muda a cada entrega. Confira na barra lateral (rodapé) se o
 // navegador está mesmo rodando essa versão antes de reportar um problema como bug.
-const APP_VERSION = '2026-12-28-prazo-entrega-nao-e-tda';
+const APP_VERSION = '2026-12-29-filtro-status';
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBGctWGTrjLDwObmmSOzmE9Rec8CnHXXYg",
@@ -4407,6 +4407,26 @@ document.addEventListener('click', (e) => {
 
 // ----- Filtros da tela de resultados (canal, parceiro, UF, busca livre) -----
 function normBusca(s) { return (s ?? '').toString().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase(); }
+
+// Etiquetas da coluna STATUS de cada CT-e (as mesmas que aparecem na tabela) — usadas pelo
+// filtro "Status". Reentrega/outros fluxos não têm cálculo: ficam com a etiqueta do grupo.
+const STATUS_LABELS = { OK: 'Confere', REVISAO_MANUAL: 'Revisão manual', SEM_TARIFA: 'Sem tarifa p/ região', SEM_ABRANGENCIA: 'CEP fora da abrangência' };
+function statusTagsDoResultado(x) {
+  const tags = [];
+  if (!x.calc) { tags.push({ v: 'grupo:outros', l: 'Reentrega / outro fluxo' }); return tags; }
+  const st = x.calc.status || 'OK';
+  tags.push({ v: 'st:' + st, l: STATUS_LABELS[st] || st });
+  try { if (calcularReconciliacaoXml(x).temPendencia) tags.push({ v: 'naocad', l: '$ não cadastrado' }); } catch (e) {}
+  try { const fc = fatorCubagemCte(x); if (fc && fc.acima) tags.push({ v: 'fator', l: 'Fator cubagem acima do cadastro' }); } catch (e) {}
+  if (x.tabelaAlternativa) tags.push({ v: 'tabalt', l: 'Tabela alternativa/antiga' });
+  if ((x.ticketsCustas || []).some(ticketTemCustas)) tags.push({ v: 'ticket', l: 'Custas transportadora (ticket)' });
+  if (x.origemDivergente) tags.push({ v: 'origem', l: 'Origem divergente' });
+  const cs = classifsDaRevisao(STATE.revisoes[x.cte.chave]);
+  if (cs.length) cs.forEach(c => { const i = LABEL_CLASSIFICACAO[c]; tags.push({ v: 'cl:' + c, l: 'Análise: ' + ((infoClassif(c) || i || {}).label || c) }); });
+  else tags.push({ v: 'semclass', l: 'Sem análise' });
+  return tags;
+}
+
 function passaFiltrosResultado(x, f, ehSemParceiro) {
   const cte = ehSemParceiro ? x : x.cte;
   const parceiroNome = ehSemParceiro ? null : x.parceiro?.nome;
@@ -4415,6 +4435,11 @@ function passaFiltrosResultado(x, f, ehSemParceiro) {
   if (cs.length && !cs.some(c => c === '__sem__' ? !canal : canal === c)) return false;
   if (ps.length && !ps.includes(parceiroNome)) return false;
   if (us.length && !us.includes(cte.destUF || '')) return false;
+  const sts = fv(f.status);
+  if (sts.length) {
+    if (ehSemParceiro) { if (!sts.includes('grupo:semparceiro')) return false; }
+    else if (!statusTagsDoResultado(x).some(t => sts.includes(t.v))) return false;
+  }
   if (f.busca) {
     const alvo = normBusca([x.origemDivergente ? 'ORIGEM DIVERGENTE ERRO DE ORIGEM' : '', (x.ticketsCustas || []).some(ticketTemCustas) ? 'CUSTAS TRANSPORTADORA TICKET ' + x.ticketsCustas.filter(ticketTemCustas).map(t => [t.custas, t.motivo, t.tipo, t.status].join(' ')).join(' ') : '', cte.nCT, cte.destMun, cte.destUF, ...(cte.notasFiscais || []).map(n => n.numero), x.pedido, canal, parceiroNome, ehSemParceiro ? cte.emitNome : ''].join(' '));
     if (!normBusca(f.busca).trim().split(/\s+/).every(t => alvo.includes(t))) return false;
@@ -4422,7 +4447,7 @@ function passaFiltrosResultado(x, f, ehSemParceiro) {
   return true;
 }
 function filtrarLote(v, f) {
-  const ativo = !!(fv(f.canal).length || fv(f.parceiro).length || fv(f.uf).length || f.busca);
+  const ativo = !!(fv(f.canal).length || fv(f.parceiro).length || fv(f.uf).length || fv(f.status).length || f.busca);
   if (!ativo) return { resultados: v.resultados, semParceiro: v.semParceiro || [], outrosFluxos: v.outrosFluxos || [], reentregas: v.reentregas || [], ativo };
   return {
     ativo,
@@ -4440,13 +4465,19 @@ function renderBarraFiltros(v, f, qtdFiltrada, qtdTotal) {
   const parceiros = Array.from(new Set(itens.map(x => x.parceiro?.nome).filter(Boolean))).sort();
   const ufs = Array.from(new Set([...itens.map(x => x.cte.destUF), ...(v.semParceiro || []).map(c => c.destUF)].filter(Boolean))).sort();
   const opt = (val, label, atual) => `<option value="${escapeHtml(val)}" ${atual === val ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-  const ativo = !!(fv(f.canal).length || fv(f.parceiro).length || fv(f.uf).length || f.busca);
+  const ativo = !!(fv(f.canal).length || fv(f.parceiro).length || fv(f.uf).length || fv(f.status).length || f.busca);
+  const mapaSt = new Map();
+  itens.forEach(x => statusTagsDoResultado(x).forEach(t => { if (!mapaSt.has(t.v)) mapaSt.set(t.v, t.l); }));
+  if ((v.semParceiro || []).length) mapaSt.set('grupo:semparceiro', 'Sem parceiro cadastrado');
+  const ordem = (k) => k.startsWith('st:') ? 0 : k.startsWith('cl:') || k === 'semclass' ? 2 : k.startsWith('grupo:') ? 3 : 1;
+  const opcoesStatus = Array.from(mapaSt.entries()).sort((a, b) => ordem(a[0]) - ordem(b[0]) || a[1].localeCompare(b[1])).map(([k, l]) => ({ v: k, l }));
   return `
     <div class="mb-4 bg-white rounded-2xl border border-ink-100 px-4 py-3 flex flex-wrap items-center gap-3 text-xs">
       <span class="font-semibold text-ink-500 uppercase tracking-wide text-[11px]">Filtros</span>
       ${multiSelectHtml('res', 'canal', 'Todos os canais', [...canais.map(c => ({ v: c, l: c })), ...(temSemCanal ? [{ v: '__sem__', l: 'Sem canal identificado' }] : [])], f.canal)}
       ${multiSelectHtml('res', 'parceiro', 'Todos os parceiros', parceiros.map(c => ({ v: c, l: c })), f.parceiro)}
       ${multiSelectHtml('res', 'uf', 'Todas as UFs', ufs.map(c => ({ v: c, l: c })), f.uf, 'max-w-[160px]')}
+      ${multiSelectHtml('res', 'status', 'Todos os status', opcoesStatus, f.status)}
       <input id="filtroBuscaRes" value="${escapeHtml(f.busca || '')}" placeholder="Buscar CT-e, NF, pedido, cidade…" class="border border-ink-200 rounded-lg px-2.5 py-1.5 w-56">
       ${ativo ? `<button id="btnLimparFiltrosRes" class="text-brand-600 hover:text-brand-700 font-medium">Limpar filtros</button>` : ''}
       <span class="ml-auto text-ink-400">${ativo ? `Mostrando <strong class="text-ink-700">${qtdFiltrada}</strong> de ${qtdTotal} CT-e(s)` : `${qtdTotal} CT-e(s) no lote`}${canais.length === 0 ? ' · importe a planilha de notas (Excel) pra identificar o canal' : ''}</span>
